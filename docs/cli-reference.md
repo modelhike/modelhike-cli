@@ -1,6 +1,6 @@
 # modelhike CLI Reference
 
-Authoritative reference for the `modelhike` executable, verified line-by-line against `cli/main.blood` and `cli/exit_codes.blood`. Build it with `blood build modelhike_cli.main -o bin/modelhike`; all examples assume the binary is on `PATH` as `modelhike`.
+Authoritative reference for the `modelhike` executable, verified line-by-line against `src/cli/main.blood` and `src/cli/exit_codes.blood`. Build it with `blood build modelhike_cli.main -o bin/modelhike`; all examples assume the binary is on `PATH` as `modelhike`.
 
 ---
 
@@ -63,7 +63,7 @@ Other envelope messages: `invalidUTF8`, `fileNotFound("<path>")` (inline-generat
 
 ### Exit codes
 
-`ToolExitCode` in `cli/exit_codes.blood`:
+`ToolExitCode` in `src/cli/exit_codes.blood`:
 
 | Code | Name | Meaning |
 |---|---|---|

@@ -61,4 +61,4 @@ blood build modelhike_cli.main -o bin/modelhike
 MODELHIKE_PLAYGROUND_WASM=<path-to-modelhike_playground.wasm> blood run modelhike_cli.embedding.main
 ```
 
-`cli_tests.blood` exercises argument parsing, help output, usage errors, and exit codes through the `cli_dispatch` surface; `kit_tests.blood` covers engine behavior end-to-end in memory; `wasm_playground_tests.blood` tests the HTTP codec and every route without a live socket; `wasm_playground/embedded_tests.blood` (generated) pins the embedded asset digests and lengths.
+`src/cli/cli_tests.blood` exercises argument parsing, help output, usage errors, and exit codes through the `cli_dispatch` surface; `src/kit/kit_tests.blood` covers engine behavior end-to-end in memory; `src/wasm_playground/wasm_playground_tests.blood` tests the HTTP codec and every route without a live socket; `src/wasm_playground/embedded_tests.blood` (generated) pins the embedded asset digests and lengths.

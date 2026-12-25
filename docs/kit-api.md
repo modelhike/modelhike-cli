@@ -1,10 +1,10 @@
 # ModelHike Engine API Reference
 
-Complete reference for the reusable engine library in `kit/`, verified against `kit/input.blood`, `kit/engine.blood`, and `kit/results.blood`. The `modelhike` CLI binary is a thin shell over this library — every behavior documented here is exactly what the subcommands produce.
+Complete reference for the reusable engine library in `src/kit/`, verified against `src/kit/input.blood`, `src/kit/engine.blood`, and `src/kit/results.blood`. The `modelhike` CLI binary is a thin shell over this library — every behavior documented here is exactly what the subcommands produce.
 
 ---
 
-## `ModelInput` (`kit/input.blood`)
+## `ModelInput` (`src/kit/input.blood`)
 
 ```blood
 pub enum ModelInput {
@@ -28,7 +28,7 @@ pub fn ModelInput.read_stdin() -> ModelInput
 
 ---
 
-## `ModelHikeEngine` (`kit/engine.blood`)
+## `ModelHikeEngine` (`src/kit/engine.blood`)
 
 ```blood
 pub struct ModelHikeEngine {
@@ -184,7 +184,7 @@ The shared deterministic ordering used by every result: dedupe by `severity|code
 
 ---
 
-## Result-type catalog (`kit/results.blood`)
+## Result-type catalog (`src/kit/results.blood`)
 
 Every result type offers `to_json_wire() -> modelhike.JsonValue` (canonical key ordering, alphabetically sorted keys) and `format_human() -> str`. JSON object keys below are exact wire keys.
 

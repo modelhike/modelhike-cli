@@ -4,7 +4,7 @@ Package-local working notes for agents. Keep this file current when command beha
 
 ## Scope
 
-`modelhike_cli` contains the non-interactive `modelhike` executable, the reusable `ModelHikeEngine` library in `kit/`, the offline localhost WASM playground server, and the CLI end-to-end devtester. It depends on `modelhike` and `modelhike_blueprints`.
+`modelhike_cli` contains the non-interactive `modelhike` executable, the reusable `ModelHikeEngine` library in `src/kit/`, the offline localhost WASM playground server, and the CLI end-to-end devtester. It depends on `modelhike` and `modelhike_blueprints`.
 
 ## Commands
 
@@ -13,8 +13,8 @@ Run normal Blood commands from this package directory:
 ```sh
 # inner loop
 blood test
-blood test cli/cli_tests.blood
-blood test -k '<test-name-substring>' kit/kit_tests.blood
+blood test src/cli/cli_tests.blood
+blood test -k '<test-name-substring>' src/kit/kit_tests.blood
 
 # finish gate
 blood check
@@ -40,14 +40,14 @@ Set `MODELHIKE_SRC_DIR` when the `modelhike` source package is not at `../modelh
 
 | Path | Responsibility |
 |---|---|
-| `cli/` | subcommand dispatch, argument parsing, help text, output selection, error envelopes, and exit codes |
-| `kit/` | `ModelInput`, `ModelHikeEngine`, reusable result types, human formatting, and JSON wire encoding |
-| `wasm_playground/` | loopback HTTP codec, pure router, iterative server, browser launcher, and embedded playground assets |
+| `src/cli/` | subcommand dispatch, argument parsing, help text, output selection, error envelopes, and exit codes |
+| `src/kit/` | `ModelInput`, `ModelHikeEngine`, reusable result types, human formatting, and JSON wire encoding |
+| `src/wasm_playground/` | loopback HTTP codec, pure router, iterative server, browser launcher, and embedded playground assets |
 | `devtester/` | end-to-end smoke flow over `ModelHikeEngine` plus the standalone entrypoint |
 | `tools/embed_wasm_web.blood` | deterministic generator for playground embedded assets and generated tests |
 | `examples/` | runnable example models used by the README and smoke checks |
 | `docs/` | CLI reference, engine API reference, Blood integration guide, and playground/devtester internals |
-| `REPO.md` | package file tree and module responsibilities |
+| `.repo/REPO.md` | package file tree and module responsibilities |
 
 ## External contract invariants
 
@@ -64,14 +64,14 @@ The CLI surface is a compatibility contract. Do not change it silently; update `
 
 ## Architecture invariants
 
-- `kit/` is the shared reusable brain; `cli/` is a thin shell over it. Keep reusable engine behavior in `kit/` and argument/terminal concerns in `cli/`.
+- `src/kit/` is the shared reusable brain; `src/cli/` is a thin shell over it. Keep reusable engine behavior in `src/kit/` and argument/terminal concerns in `src/cli/`.
 - Blueprint resolution order is fixed: embedded official bundles first, then one overlay root chosen by explicit `--blueprints` before `MODELHIKE_BLUEPRINTS`; empty values are ignored and there is no merging of those two roots.
 - Engine methods are stateless value-style operations over `ModelInput`. Do not introduce hidden global state, ambient filesystem reads beyond documented input/blueprint resolution, or nondeterministic ordering.
 - `devtester` must exercise the same `ModelHikeEngine` path as production subcommands rather than a parallel implementation.
 
 ## WASM playground invariants
 
-- `wasm_playground/web_assets_embedded.blood`, `wasm_assets_embedded.blood`, and `embedded_tests.blood` are generated. Never hand-edit them.
+- `src/wasm_playground/web_assets_embedded.blood`, `wasm_assets_embedded.blood`, and `embedded_tests.blood` are generated. Never hand-edit them.
 - Runtime WASM override precedence is `--wasm` first, then `MODELHIKE_WASM`, then the embedded copy. `MODELHIKE_PLAYGROUND_WASM` is only for the embedding-generation workflow.
 - The server is loopback-only, iterative, offline, and intentionally small in scope. Do not add network access, telemetry, TLS complexity, or threaded architecture without an explicit design change.
 - Only `GET` and `HEAD` are served. The router is pure and must remain testable without a live socket; preserve the 1 MiB request cap and documented route table.
@@ -81,4 +81,4 @@ The CLI surface is a compatibility contract. Do not change it silently; update `
 
 - `docs/cli-reference.md` is the authoritative command reference; update it whenever flags, defaults, output, errors, or exit behavior change.
 - `docs/kit-api.md` is the authoritative reusable-engine reference; update it whenever method signatures, result types, or JSON encoding change.
-- `README.md` should stay user-focused. Blood-specific integration details belong in `docs/using-with-blood.md`; package layout belongs in `REPO.md`.
+- `README.md` should stay user-focused. Blood-specific integration details belong in `docs/using-with-blood.md`; package layout belongs in `.repo/REPO.md`.

@@ -1,6 +1,6 @@
 # WASM Playground & DevTester
 
-The two supporting subsystems of `modelhike-cli`: the offline localhost browser playground (`wasm_playground/`) and the end-to-end smoke runner (`devtester/`).
+The two supporting subsystems of `modelhike-cli`: the offline localhost browser playground (`src/wasm_playground/`) and the end-to-end smoke runner (`devtester/`).
 
 ---
 
@@ -88,7 +88,7 @@ pub fn BrowserLauncher.open(url: str) -> bool needs { std.sys.Process }
 
 ### The Web Worker protocol
 
-`worker.js` (authored in the `modelhike` package's `wasm/web/` directory and embedded here) implements the versioned browser protocol: `PROTOCOL_VERSION = 1`, `MAX_INPUT_BYTES` = 256 KiB, `MAX_OUTPUT_BYTES` = 4 MiB, `DEFAULT_BUDGET_MS` = 2000 ms (per-request budgets capped at 10000 ms). Worker methods: `init`, `parse`, `inspect` (aliased to `parse`), `explain`, `verify`, `preview`, `step`, `replay` (aliased to `step`), `cancel`. Responses carry `requestId` and one of `ok` / `error` / `timeout` / `cancelled` statuses; superseded responses are dropped when a newer request arrives, and the module also exports a CommonJS harness for Node smoke testing. The full wire-level detail lives in the [modelhike WASM guide](https://github.com/modelhike/modelhike/blob/main/docs/wasm-playground.md).
+`worker.js` (authored in the `modelhike` package's `src/wasm/web/` directory and embedded here) implements the versioned browser protocol: `PROTOCOL_VERSION = 1`, `MAX_INPUT_BYTES` = 256 KiB, `MAX_OUTPUT_BYTES` = 4 MiB, `DEFAULT_BUDGET_MS` = 2000 ms (per-request budgets capped at 10000 ms). Worker methods: `init`, `parse`, `inspect` (aliased to `parse`), `explain`, `verify`, `preview`, `step`, `replay` (aliased to `step`), `cancel`. Responses carry `requestId` and one of `ok` / `error` / `timeout` / `cancelled` statuses; superseded responses are dropped when a newer request arrives, and the module also exports a CommonJS harness for Node smoke testing. The full wire-level detail lives in the [modelhike WASM guide](https://github.com/modelhike/modelhike/blob/main/docs/wasm-playground.md).
 
 ### Asset embedding and overrides
 
