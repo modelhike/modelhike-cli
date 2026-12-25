@@ -1,0 +1,162 @@
+namespace modelhike_cli
+
+// Local dev runner for the smart CLI package — exercises `ModelHikeEngine`
+// end-to-end (list-blueprints, validate, explain, preflight, dry-run or
+// generate) against either `--input <path>` or the built-in inline Registry
+// Management model. Console output only.
+
+@derive(Copy)
+pub struct CliDevReport {
+    pub blueprints: u64,
+    pub valid: bool,
+    pub validate_diagnostics: u64,
+    pub explain_containers: u64,
+    pub explain_entities: u64,
+    pub preflight_ready: bool,
+    pub generated_files: u64,
+    pub generation_diagnostics: u64,
+    pub persisted: bool,
+}
+
+@derive(Copy)
+pub struct CliDevTester {}
+
+/// Runs the full engine smoke flow. When `output` is `.Some(dir)` the final
+/// step persists via `generate`; otherwise it is a pure `dry-run` preview.
+pub fn CliDevTester.run(e: ModelHikeEngine, move input: ModelInput, blueprint: str, container: str, output: Option<str>) -> CliDevReport needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let report = CliDevReport {
+        blueprints: 0,
+        valid: false,
+        validate_diagnostics: 0,
+        explain_containers: 0,
+        explain_entities: 0,
+        preflight_ready: false,
+        generated_files: 0,
+        generation_diagnostics: 0,
+        persisted: false,
+    }
+    report.blueprints = e.list_blueprints()?.blueprints.len()
+    let validation = e.validate(input.clone())?
+    report.valid = validation.valid
+    report.validate_diagnostics = validation.diagnostics.len()
+    let explanation = e.explain(input.clone())?
+    report.explain_containers = explanation.containers.len()
+    report.explain_entities = explanation.summary.entity_count
+    let preflight = e.preflight(input.clone(), .Some(blueprint.clone()))?
+    report.preflight_ready = preflight.ready
+    let generation = if output is .Some(dir) {
+        report.persisted = true
+        e.generate(move input, .Some(blueprint.clone()), [container.clone()].to_vec(), Vec.new<str>(), .Some(dir.clone()))?
+    } else {
+        e.dry_run(move input, .Some(blueprint.clone()), [container.clone()].to_vec(), Vec.new<str>())?
+    }
+    report.generated_files = generation.files.len()
+    report.generation_diagnostics = generation.diagnostics.len()
+    report
+}
+
+pub fn CliDevReport.format_human(r: CliDevReport) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("modelhike-cli devtester\n")
+    out.push_str("blueprints available: ${r.blueprints}\n")
+    out.push_str("validate: valid=${r.valid} (${r.validate_diagnostics} diagnostics)\n")
+    out.push_str("explain: ${r.explain_containers} containers, ${r.explain_entities} entities\n")
+    out.push_str("preflight ready: ${r.preflight_ready}\n")
+    out.push_str("generation: ${r.generated_files} files (${r.generation_diagnostics} diagnostics)")
+    out.push_str(if r.persisted { ", persisted\n" } else { ", dry-run\n" })
+    out.finish()
+}
+
+pub fn CliDevReport.format_json(r: CliDevReport) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("{\"blueprints\":${r.blueprints},\"valid\":${r.valid},\"validateDiagnostics\":${r.validate_diagnostics},\"explainContainers\":${r.explain_containers},\"explainEntities\":${r.explain_entities},\"preflightReady\":${r.preflight_ready},\"generatedFiles\":${r.generated_files},\"generationDiagnostics\":${r.generation_diagnostics},\"persisted\":${r.persisted}}\n")
+    out.finish()
+}
+
+priv fn clidev_option(args: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv fn clidev_has_flag(args: Vec<str>, name: str) -> bool {
+    for arg in args {
+        if arg == name { return true }
+    }
+    false
+}
+
+/// Shared driver for both `blood run modelhike_cli.devtester_main` and the
+/// `modelhike devtester` CLI subcommand.
+pub fn clidev_run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let blueprints_path = clidev_option(args, "--blueprints")
+    let engine = ModelHikeEngine.new(blueprints_path)
+    let input = if clidev_option(args, "--input") is .Some(path) {
+        if path == "-" {
+            let bytes = try { std.sys.Stdio.read_all_bytes(1024u64 * 1024u64)? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("devtester: cannot read stdin")
+                    return 1u8
+                },
+            }
+            ModelInput.Content(bytes.into_str_lossy())
+        } else {
+            ModelInput.File(path)
+        }
+    } else {
+        ModelInput.Content("${modelhike.CoreDevTester.registry_domain_text()}\n${modelhike.CoreDevTester.registry_common_text()}")
+    }
+    let container = if clidev_option(args, "--container") is .Some(name) { name.clone() } else { "APIs" }
+    let output = clidev_option(args, "--output")
+    let as_json = clidev_option(args, "--format") == .Some("json")
+    let blueprint_names = if clidev_option(args, "--blueprint") is .Some(name) {
+        if name == "all" {
+            let listed = try { engine.list_blueprints()? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("devtester: cannot list blueprints")
+                    return 1u8
+                },
+            }
+            let out = Vec.new<str>()
+            for bp in listed.blueprints { out.push(bp.name.clone()) }
+            out
+        } else {
+            [name].to_vec()
+        }
+    } else {
+        ["api-nestjs-monorepo"].to_vec()
+    }
+
+    let out = std.text.Builder.new()
+    let exit: u8 = 0
+    for blueprint in blueprint_names {
+        let report = try {
+            CliDevTester.run(engine, input.clone(), blueprint, container, output)?
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("devtester: engine run failed")
+                return 2u8
+            },
+        }
+        if as_json {
+            out.push_str(CliDevReport.format_json(report))
+        } else {
+            out.push_str("blueprint '${blueprint}'\n")
+            out.push_str(CliDevReport.format_human(report))
+        }
+        if report.generation_diagnostics > 0 { exit = 1u8 }
+    }
+    let written = try {
+        std.sys.Stdio.write_out(std.bytes.of_str(out.finish()))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !written { return 1u8 }
+    exit
+}
+
+

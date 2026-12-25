@@ -1,0 +1,9 @@
+-----
+Product-name : Shop
+Company-name : Example Company
+allowed-cors-url : http://localhost:4200
+api-port-start : 4100
+db-uri : mongodb://localhost:27017/shop
+company-pkg-prefix : com.example.shop
+api-base-path : /api/v1
+-----

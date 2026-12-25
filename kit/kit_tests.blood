@@ -1,0 +1,423 @@
+namespace modelhike_cli
+
+priv fn kit_model_text() -> str {
+    "===\nAPIs #blueprint(api-nestjs-monorepo)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n* email: String\n\n# APIs\n@ apis:: create, list, get-by-id, update, delete\n#\n\nSubscription\n============\n** id: ID\n* customer: Reference@Customer\n\n# APIs\n@ apis:: create, list, get-by-id, update, delete\n#\n"
+}
+
+test "inline generation handles selected containers and missing entry point" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let model = "===\nFirst\n====\n+ One\n===\nSecond\n====\n+ Two\n=== One ===\nCategory\n========\n** id: ID\n=== Two ===\nItem\n====\n** id: ID\n"
+        let engine = ModelHikeEngine.new(.None)
+        let explained = engine.explain(.Content(model.clone()))?
+        assert explained.containers[0].modules[0].objects[0].apis[4].name == "listCategories"
+        let json = "{\"name\":\"test\",\"files\":{\"\":{\"main.ss\":\"render-file \\\"out\\\" as \\\"out.txt\\\"\",\"out.teso\":\"{{ @container.name }}\"}}}"
+        let result = engine.generate_inline(.Content(model.clone()), json, Vec.new<str>(), false, .None)?
+        assert result.files.len() == 2
+        assert result.files[0].path == "First/out.txt"
+        assert result.files[1].path == "Second/out.txt"
+        let missing = engine.generate_inline(.Content(model), "{\"name\":\"empty\",\"files\":{}}", Vec.new<str>(), false, .None)?
+        assert missing.files.is_empty()
+        assert missing.diagnostics[0].code is .None
+        assert missing.diagnostics[0].message == "inlineBlueprintMissingMainScript"
+    }
+}
+
+test "human result formatting includes optional sections and diagnostics" {
+    let warning = modelhike.Diagnostic.new(.Warning, .Some("W301"), "warning", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+    let check = PreflightCheck { name: "sample", status: "warn", detail: "check", fix_hint: "" }
+    let preflight = PreflightResult { ready: true, checks: [check].to_vec(), recommendation: "ready", diagnostics: [warning.clone()].to_vec() }
+    assert preflight.format_human().contains("⚠ sample")
+    assert preflight.format_human().contains("- WARN [W301] warning")
+    let entity = EntitySummary { name: "A", display_name: "A", kind: "entity", properties: Vec.new<PropertySummary>(), methods: [MethodSummary { name: "go", display_name: "go", parameters: ["x"].to_vec(), return_type: "String" }].to_vec(), annotations: Vec.new<str>(), tags: Vec.new<str>(), apis: Vec.new<ApiSummary>() }
+    let inspection = InspectionResult { entity: .Some(entity), references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics: [warning.clone()].to_vec() }
+    let rendered = inspection.format_human()
+    assert rendered.contains("Methods:\n  - go(x) -> String")
+    assert !rendered.contains("Properties:")
+    assert !rendered.contains("APIs:")
+    assert rendered.contains("Diagnostics:\n- WARN [W301] warning")
+    let deps = DependencyResult { entity: "A", dependents: Vec.new<DependentInfo>(), breaking_changes: Vec.new<BreakingChange>(), diagnostics: [warning.clone()].to_vec() }
+    assert deps.format_human().contains("Dependents: none")
+    assert deps.format_human().contains("Diagnostics:")
+    deps.dependents.push(DependentInfo { entity_name: "B", location: "tag", reference_kind: "tag", raw_value: "A" })
+    assert deps.format_human().contains("tag/annotation: A")
+    let types = TypeListResult { types: Vec.new<TypeListItem>(), diagnostics: [warning.clone()].to_vec(), containers: Vec.new<ContainerSummary>() }
+    assert types.format_human().starts_with("Types: none")
+    types.types.push(TypeListItem { name: "Nested", kind: "entity", module: "Child", container: "App" })
+    assert types.format_human().contains("  [Module] Child\n    - Nested (entity)")
+    let explanation = ExplanationResult { containers: Vec.new<ContainerSummary>(), diagnostics: [warning.clone()].to_vec(), summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 } }
+    assert explanation.format_human().contains("Diagnostics:")
+    let blueprints = BlueprintListResult.new(Vec.new<BlueprintInfo>(), [warning].to_vec())
+    assert blueprints.format_human().contains("Diagnostics:")
+    assert blueprints.to_json_wire().encode_pretty().contains("W301")
+}
+
+test "kit input resolves single model file plus adjacent support files using MemFs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", kit_model_text())?
+        std.sys.write_text("/model/common.modelhike", "=== Commons ===\n")?
+        std.sys.write_text("/model/main.tconfig", "-----\napi-port-start : 4100\n-----\n")?
+        let loaded = ModelInput.File("/model/app.modelhike").resolve()?
+        assert loaded.domain_files.len() == 1
+        assert loaded.domain_files[0].identifier == "app.modelhike"
+        assert loaded.common_model is .Some(_)
+        assert loaded.generation_config is .Some(_)
+    }
+}
+
+test "kit explain maps explicit apis and summary counts" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", kit_model_text())?
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.explain(.File("/model/app.modelhike"))?
+        assert result.summary.container_count == 1
+        assert result.summary.module_count == 1
+        assert result.summary.entity_count == 2
+        assert result.summary.api_count == 10
+        assert result.containers[0].modules[0].objects[0].apis.len() == 5
+        assert result.containers[0].modules[0].objects[0].apis[0].name == "addCustomer"
+        assert result.containers[0].modules[0].objects[0].apis[1].name == "listCustomers"
+    }
+}
+
+test "kit validate fix inspect dependency and preflight behavior" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/warning.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nSubscription\n============\n** id: ID\n* customer: Custome\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let validation = engine.validate(.File("/model/warning.modelhike"))?
+        assert !validation.valid
+        assert validation.diagnostics.len() == 1
+        assert validation.diagnostics[0].code == .Some("W301")
+
+        let fixed = engine.fix(.File("/model/warning.modelhike"), Vec.new<str>())?
+        assert fixed.fixed
+        assert fixed.applied.len() == 1
+        assert fixed.model is .Some(model) && model.contains("customer: Customer")
+
+        let missing = engine.inspect(.Content(kit_model_text()), "Missing")?
+        assert missing.entity is .None
+        assert missing.diagnostics.len() == 1
+
+        let deps = engine.what_depends_on(.Content(kit_model_text()), "Customer", .None, .None)?
+        assert deps.dependents.len() == 2
+        assert deps.dependents[0].reference_kind == "constraintRef"
+        assert deps.dependents[1].reference_kind == "propertyType"
+
+        let preflight = engine.preflight(.File("/model/warning.modelhike"), .None)?
+        assert !preflight.ready
+        assert preflight.checks.len() == 7
+    }
+}
+
+test "kit result json uses wire camel case and sorted pretty representation" {
+    let diagnostic = modelhike.Diagnostic.new(.Warning, .Some("W301"), "warning", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+    let result = ValidationResult.new(false, [diagnostic].to_vec())
+    let encoded = result.to_json_wire().encode_pretty()
+    assert encoded.contains("\"highestSeverity\" : \"warning\"")
+    assert encoded.contains("\"valid\" : false")
+}
+
+test "kit list blueprints overlays explicit path and MODELHIKE_BLUEPRINTS" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.create_dir("/local")?
+        std.sys.Fs.create_dir("/local/custom-blueprint")?
+        std.sys.Fs.create_dir("/local/api-nestjs-monorepo")?
+        let explicit = ModelHikeEngine.new(.Some("/local")).list_blueprints()?
+        assert explicit.blueprints.len() == 4
+        assert explicit.blueprints[2].name == "custom-blueprint"
+
+        let env_only = ModelHikeEngine.new(.None).list_blueprints()?
+        assert env_only.blueprints.len() == 3
+        std.sys.Env.Test.set("MODELHIKE_BLUEPRINTS", "/local")
+        let overlaid = ModelHikeEngine.new(.None).list_blueprints()?
+        assert overlaid.blueprints.len() == 4
+        assert overlaid.blueprints[2].name == "custom-blueprint"
+    }
+}
+
+test "fix extracts unresolved types through cardinality and annotation suffixes" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/suffix.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nSubscription\n============\n** id: ID\n* customer: Custome[1..*] (backend)\n* other: Custome (backend)\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let fixed = engine.fix(.File("/model/suffix.modelhike"), Vec.new<str>())?
+        assert fixed.fixed
+        assert fixed.applied.len() == 2
+        assert fixed.applied[0].line == 16
+        assert fixed.applied[1].line == 15
+        assert fixed.applied[0].action == "Replaced 'Custome' with 'Customer'"
+        if fixed.model is .Some(model) {
+            assert model.contains("customer: Customer[1..*] (backend)")
+            assert model.contains("other: Customer (backend)")
+        } else { assert false }
+    }
+}
+
+test "fix rejects directory input with the exact diagnostic" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.fix(.Directory("/model"), Vec.new<str>())?
+        assert !result.fixed
+        assert result.model is .None
+        assert result.applied.is_empty()
+        assert result.remaining.is_empty()
+        assert result.diagnostics.len() == 1
+        assert result.diagnostics[0].message == "fix command requires single file or stdin input, not directory"
+        assert result.diagnostics[0].severity is .Error
+    }
+}
+
+test "fix falls back to a single available option when no close match exists" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/fallback.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n* x: Zzzzzzzzz\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let fixed = engine.fix(.File("/model/fallback.modelhike"), Vec.new<str>())?
+        assert fixed.fixed
+        assert fixed.applied.len() == 1
+        assert fixed.applied[0].action == "Replaced 'Zzzzzzzzz' with 'Customer'"
+    }
+}
+
+test "preflight blueprint override validates against available blueprints" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", "===\nAPIs #blueprint(api-nestjs-monorepo)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let good = engine.preflight(.File("/model/app.modelhike"), .Some("api-nestjs-monorepo"))?
+        let assigned = good.checks[6]
+        assert assigned.status == "pass"
+        assert assigned.detail == "Blueprint override 'api-nestjs-monorepo' is valid"
+        let bad = engine.preflight(.File("/model/app.modelhike"), .Some("nosuch"))?
+        let assigned_bad = bad.checks[6]
+        assert assigned_bad.status == "fail"
+        assert assigned_bad.detail == "Blueprint 'nosuch' not found in available blueprints"
+        assert !bad.ready
+        assert bad.recommendation == "Fix failing checks before generation"
+    }
+}
+
+test "preflight reports untagged containers and scans inline file and directory tags" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/untagged.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let untagged = engine.preflight(.File("/model/untagged.modelhike"), .None)?
+        assert untagged.checks[6].status == "fail"
+        assert untagged.checks[6].detail == "Containers missing #blueprint(...) tag: APIs"
+        std.sys.write_text("/model/inline.modelhike", "===\nAPIs #blueprint(api-nestjs-monorepo)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        let inline = engine.preflight(.File("/model/inline.modelhike"), .None)?
+        assert inline.checks[6].status == "pass"
+        assert inline.checks[6].detail == "APIs → api-nestjs-monorepo"
+        assert inline.ready
+
+        std.sys.Fs.create_dir("/model/dir")?
+        std.sys.write_text("/model/dir/app.modelhike", "===\nAPIs #blueprint(api-nestjs-monorepo)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        let directory = engine.preflight(.Directory("/model/dir"), .None)?
+        assert directory.checks[6].status == "pass"
+        assert directory.checks[6].detail == "APIs → api-nestjs-monorepo"
+        assert directory.ready
+    }
+}
+
+test "preflight no_duplicates warns instead of failing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/dup.modelhike", "===\nAPIs #blueprint(api-nestjs-monorepo)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n* email: String\n* email: String\n")?
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.preflight(.File("/model/dup.modelhike"), .Some("api-nestjs-monorepo"))?
+        assert result.checks[3].status == "warn"
+        assert result.ready
+        assert result.recommendation == "Ready to generate (with warnings)"
+    }
+}
+
+
+test "what-depends-on live walker covers dto applied constraints and default expressions" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let text = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\n@Positive = value > 0\n@defaultTotal = 0\n\nOrder\n=====\n** id: ID\n* total: Int = @defaultTotal { @Positive }\n\nOrderDto (Order)\n/===/\n. total\n\n=== Unused ===\n\nHidden\n======\n* total: Int = @defaultTotal { @Positive }\n"
+        let engine = ModelHikeEngine.new(.None)
+        let constraints = engine.what_depends_on(.Content(text.clone()), "Positive", .None, .None)?
+        let found_constraint = false
+        for dep in constraints.dependents {
+            assert dep.entity_name != "Hidden"
+            if dep.entity_name == "OrderDto" && dep.reference_kind == "appliedConstraint" {
+                found_constraint = true
+                assert dep.location == "property total applied constraint"
+                assert dep.raw_value == "Positive"
+            }
+        }
+        assert found_constraint
+        let expressions = engine.what_depends_on(.Content(text), "defaultTotal", .None, .None)?
+        let found_expression = false
+        for dep in expressions.dependents {
+            assert dep.entity_name != "Hidden"
+            if dep.entity_name == "OrderDto" && dep.reference_kind == "defaultExpression" {
+                found_expression = true
+                assert dep.location == "property total default expression"
+                assert dep.raw_value == "@defaultTotal"
+            }
+        }
+        assert found_expression
+    }
+}
+
+test "what-depends-on covers applied constraints default expressions and method params" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let text = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\n@Positive = value > 0\n@defaultTotal = 0\n\nCustomer\n========\n** id: ID\n* total: Int = @defaultTotal { @Positive }\n\nOrder\n=====\n** id: ID\n* customer: Reference@Customer\n~ process(input: Customer): Customer\n"
+        let engine = ModelHikeEngine.new(.None)
+        let constraints = engine.what_depends_on(.Content(text.clone()), "Positive", .None, .None)?
+        assert constraints.dependents.len() == 1
+        assert constraints.dependents[0].reference_kind == "appliedConstraint"
+        assert constraints.dependents[0].location == "property total applied constraint"
+        let exprs = engine.what_depends_on(.Content(text.clone()), "defaultTotal", .None, .None)?
+        assert exprs.dependents.len() == 1
+        assert exprs.dependents[0].reference_kind == "defaultExpression"
+        assert exprs.dependents[0].raw_value == "@defaultTotal"
+        let deps = engine.what_depends_on(.Content(text.clone()), "Customer", .None, .None)?
+        let kinds = Vec.new<str>()
+        for dep in deps.dependents { kinds.push(dep.reference_kind.clone()) }
+        assert kinds.contains("methodParamType")
+        assert kinds.contains("methodReturnType")
+        assert kinds.contains("propertyType")
+        let missing = engine.what_depends_on(.Content(text), "Nothing", .None, .None)?
+        assert missing.dependents.is_empty()
+        assert missing.diagnostics.len() == 1
+        assert missing.diagnostics[0].severity is .Info
+        assert missing.diagnostics[0].message == "No dependents found for 'Nothing'."
+    }
+}
+
+test "what-depends-on uses the default breaking change hint for unknown change kinds" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.what_depends_on(.Content("===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nOrder\n=====\n** id: ID\n* customer: Reference@Customer\n"), "Customer", .Some("modify"), .None)?
+        assert result.breaking_changes.len() > 0
+        assert result.breaking_changes[0].fix_hint == "Update property customer constraint target of 'Order' (references 'Customer')"
+    }
+}
+
+test "list-types sorts by container module and display name" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.list_types(.Content("===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nZebra\n=====\n** id: ID\n\nApple\n=====\n** id: ID\n"))?
+        assert result.types.len() == 2
+        assert result.types[0].name == "Apple"
+        assert result.types[1].name == "Zebra"
+    }
+}
+
+test "unknown blueprint override emits exact E502 with did-you-mean" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let result = engine.dry_run(.Content(kit_model_text()), .Some("web-raect-app"), ["APIs"].to_vec(), Vec.new<str>())?
+        assert result.files.is_empty()
+        assert result.diagnostics.len() == 1
+        let diagnostic = result.diagnostics[0]
+        assert diagnostic.code == .Some("E502")
+        assert diagnostic.message == "There is no blueprint called 'web-raect-app'. — did you mean 'web-react-app'?. available blueprints: api-nestjs-monorepo, api-springboot-monorepo, web-react-app"
+        assert diagnostic.source is .Some(span) && span.file == "App-State"
+    }
+}
+
+test "unknown blueprint tag emits exact E502 with did-you-mean" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let text = "===\nAPIs #blueprint(web-raect-app)\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n"
+        let result = engine.dry_run(.Content(text), .None, Vec.new<str>(), Vec.new<str>())?
+        assert result.diagnostics.len() == 1
+        assert result.diagnostics[0].code == .Some("E502")
+        assert result.diagnostics[0].message.contains("did you mean 'web-react-app'?")
+    }
+}
+
+test "inspect and dependency walk keep reference prefixes fields and multi targets" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let text = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nOffice\n======\n** id: ID\n\nInvoice\n=======\n** id: ID\n* owner: Ref@Customer.id\n* contacts: Reference@Customer.id,Office.id\n* ext: ExtendedReference@Customer\n* bare: Reference\n~ convert(person: Ref@Customer.id): Customer\n"
+        let inspected = engine.inspect(.Content(text.clone()), "Invoice")?
+        let types = Vec.new<str>()
+        if inspected.entity is .Some(entity) { for p in entity.properties { types.push(p.type_name.clone()) } } else { assert false }
+        assert types.contains("Id")
+        assert types.contains("Ref@Customer.id")
+        assert types.contains("Reference@Customer.id,Office.id")
+        assert types.contains("ExtendedReference@Customer")
+        assert types.contains("Reference")
+        let bare = engine.what_depends_on(.Content(text.clone()), "Customer", .None, .None)?
+        let kinds = Vec.new<str>()
+        for dep in bare.dependents { kinds.push("${dep.reference_kind}:${dep.raw_value}") }
+        assert kinds.contains("propertyType:Ref@Customer.id")
+        assert kinds.contains("propertyType:Reference@Customer.id,Office.id")
+        let qualified = engine.what_depends_on(.Content(text), "Ref@Customer.id", .None, .None)?
+        assert qualified.dependents.len() == 1
+        assert qualified.dependents[0].reference_kind == "methodParamType"
+        assert qualified.dependents[0].location == "method convert parameter person"
+    }
+}
+
+test "invalid annotations produce E615 across commands like load errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let text = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\n# APIs\n@ no-apis\n#\n"
+        let validated = engine.validate(.Content(text.clone()))?
+        assert !validated.valid
+        assert validated.diagnostics.len() == 1
+        assert validated.diagnostics[0].code == .Some("E615")
+        assert validated.diagnostics[0].message == "invalid annotation: @ no-apis"
+        if validated.diagnostics[0].source is .Some(span) { assert span.line_content == "@ no-apis" } else { assert false }
+        let inspected = engine.inspect(.Content(text.clone()), "Customer")?
+        assert inspected.entity is .None
+        assert inspected.diagnostics.len() == 2
+        assert inspected.diagnostics[0].code == .Some("E615")
+        assert inspected.diagnostics[1].message == "Entity 'Customer' was not found in the loaded model."
+        let explained = engine.explain(.Content(text.clone()))?
+        assert explained.containers.is_empty()
+        assert explained.diagnostics.len() == 1 && explained.diagnostics[0].code == .Some("E615")
+        let listed = engine.list_types(.Content(text.clone()))?
+        assert listed.types.is_empty() && listed.diagnostics[0].code == .Some("E615")
+        let deps = engine.what_depends_on(.Content(text), "Customer", .None, .None)?
+        assert deps.dependents.is_empty() && deps.diagnostics[0].code == .Some("E615")
+        let bad_value = engine.validate(.Content("===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\n# APIs\n@ apis:: craete\n#\n"))?
+        assert bad_value.diagnostics[0].message == "invalid annotation: @ apis:: craete"
+    }
+}
+
+test "inline template failures discard artifacts while keeping diagnostics" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let model = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n"
+        let stop = "{\"name\":\"probe\",\"files\":{\"\":{\"main.ss\":\"render-file \\\"probe\\\" as \\\"probe.txt\\\"\",\"probe.teso\":\"before\\n: stop-render\\nafter\\n\"}}}"
+        let stopped = engine.generate_inline(.Content(model.clone()), stop, Vec.new<str>(), false, .None)?
+        assert stopped.files.is_empty()
+        assert stopped.diagnostics.is_empty()
+        let unknown = "{\"name\":\"probe\",\"files\":{\"\":{\"main.ss\":\"not-a-statement\\nrender-file \\\"probe\\\" as \\\"probe.txt\\\"\",\"probe.teso\":\"ok\\n\"}}}"
+        let aborted = engine.generate_inline(.Content(model.clone()), unknown, Vec.new<str>(), false, .None)?
+        assert aborted.files.is_empty()
+        assert aborted.diagnostics.is_empty()
+        let missing_import = "{\"name\":\"probe\",\"files\":{\"\":{\"main.ss\":\"import-file \\\"absent\\\"\\nrender-file \\\"probe\\\" as \\\"probe.txt\\\"\",\"probe.teso\":\"ok\\n\"}}}"
+        let imported = engine.generate_inline(.Content(model.clone()), missing_import, Vec.new<str>(), false, .None)?
+        assert imported.files.is_empty()
+        assert imported.diagnostics.is_empty()
+        let missing_var = "{\"name\":\"probe\",\"files\":{\"\":{\"main.ss\":\"render-file \\\"probe\\\" as \\\"probe.txt\\\"\",\"probe.teso\":\"{{ missingVariable }}\\n\"}}}"
+        let missing = engine.generate_inline(.Content(model), missing_var, Vec.new<str>(), false, .None)?
+        assert missing.files.is_empty()
+        assert missing.diagnostics.len() == 1
+        assert missing.diagnostics[0].message.contains("missingVariable")
+        assert missing.diagnostics[0].severity is .Error
+    }
+}
+
+test "fix preserves reference prefix and field when replacing misspelled target" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let engine = ModelHikeEngine.new(.None)
+        let text = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nInvoice\n=======\n** id: ID\n* owner: Ref@Custmer.id\n"
+        let fixed = engine.fix(.Content(text), ["W301"].to_vec())?
+        assert fixed.fixed
+        assert fixed.applied.len() == 1
+        assert fixed.applied[0].action == "Replaced 'Custmer' with 'Customer'"
+        if fixed.model is .Some(model) { assert model.contains("owner: Ref@Customer.id") } else { assert false }
+    }
+}

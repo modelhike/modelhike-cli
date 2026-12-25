@@ -1,0 +1,1588 @@
+namespace modelhike_cli
+
+pub struct ModelHikeEngine {
+    pub blueprints_path: Option<str>,
+}
+
+pub fn ModelHikeEngine.new(blueprints_path: Option<str>) -> ModelHikeEngine {
+    ModelHikeEngine { blueprints_path: blueprints_path.clone() }
+}
+
+
+priv fn engine_contains(items: [str], wanted: str) -> bool {
+    for item in items { if item == wanted { return true } }
+    false
+}
+
+priv fn engine_normalize_name(s: str) -> str {
+    std.text.lower(std.text.replace(std.text.replace(std.text.replace(std.text.trim(s), " ", ""), "-", ""), "_", ""))
+}
+
+priv fn engine_api_type_wire(t: modelhike.ApiType) -> str {
+    match t {
+        .Create => "create",
+        .List => "list",
+        .GetById => "getById",
+        .Update => "update",
+        .Delete => "delete",
+        .CustomList => "customList",
+        .CustomGet => "customGet",
+        .CustomLogic => "customLogic",
+        .PushData => "pushData",
+        .PushDataList => "pushDataList",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn engine_api_name(t: modelhike.ApiType, entity_name: str, fallback: str) -> str {
+    match t {
+        .Create => "add${entity_name}",
+        .List => "list${modelhike.TextUtil.pluralize(entity_name)}",
+        .GetById => "get${entity_name}ById",
+        .Update => "update${entity_name}",
+        .Delete => "delete${entity_name}",
+        _ => fallback.clone(),
+    }
+}
+
+/// Snapshot wire strings use the public object-string format for object-shaped
+/// types: single refs keep their `.field`, multi-references use the
+/// `Reference@` prefix, extended references the `ExtendedReference@` prefix,
+/// and coded values render as the bare `CodedValue` keyword. Primitive kinds
+/// use their display spelling because object-string lookup text is empty for
+/// non-object types.
+priv fn engine_type_wire(t: modelhike.TypeInfo) -> str {
+    let object_string = t.object_string()
+    if !object_string.is_empty() { return object_string }
+    t.type_name_for_debugging()
+}
+
+/// Raw values for live-walker dependents match the debug type-name format:
+/// references always carry the
+/// `@`-joined render (fields included), coded values render `CodedValue@x`.
+priv fn engine_type_debug_wire(t: modelhike.TypeInfo) -> str {
+    match t.kind {
+        .Unknown => "UnKnown",
+        .Int => "Int",
+        .Decimal => "Decimal",
+        .Double => "Double",
+        .Float => "Float",
+        .Bool => "Bool",
+        .String => "String",
+        .Date => "Date",
+        .DateTime => "DateTime",
+        .Buffer => "Buffer",
+        .Id => "Id",
+        .Any => "Any",
+        .Reference(r) => {
+            let target = modelhike.ReferenceTarget { target_name: r.target_name.clone(), given_name: r.given_name.clone(), field_name: r.field_name.clone(), field_type_name: r.field_type_name.clone() }
+            "Ref@${engine_render_ref_target(target)}"
+        },
+        .MultiReference(targets) => "Reference@${engine_join_ref_targets(targets)}",
+        .ExtendedReference(r) => {
+            if r.target_name.is_empty() { return "ExtendedReference" }
+            let target = modelhike.ReferenceTarget { target_name: r.target_name.clone(), given_name: r.given_name.clone(), field_name: r.field_name.clone(), field_type_name: r.field_type_name.clone() }
+            "ExtendedReference@${engine_render_ref_target(target)}"
+        },
+        .MultiExtendedReference(targets) => "ExtendedReference@${engine_join_ref_targets(targets)}",
+        .CodedValue(v) => "CodedValue@${v}",
+        .CustomType(v) => v.clone(),
+    }
+}
+
+priv fn engine_render_ref_target(t: modelhike.ReferenceTarget) -> str {
+    if t.field_name is .Some(field) && !field.is_empty() { return "${t.target_name}.${field}" }
+    t.target_name.clone()
+}
+
+priv fn engine_join_ref_targets(targets: [modelhike.ReferenceTarget]) -> str {
+    let rendered = Vec.new<str>()
+    for target in targets { rendered.push(engine_render_ref_target(target)) }
+    std.text.join(rendered, ",")
+}
+
+priv fn engine_required_wire(required: modelhike.PropertyRequired) -> str {
+    match required {
+        .Optional => "no",
+        .PrivateInternal => "no",
+        _ => "yes",
+    }
+}
+
+priv fn engine_map_entity(ms: modelhike.ModelSpace, entity: modelhike.DomainObject, module: modelhike.C4Component, entity_position: u64) -> EntitySummary {
+    let properties = Vec.new<PropertySummary>()
+    for prop in entity.properties {
+        properties.push(PropertySummary {
+            name: prop.name.clone(),
+            display_name: prop.givenname.clone(),
+            type_name: engine_type_wire(prop.type_info),
+            required: engine_required_wire(prop.required),
+        })
+    }
+    let methods = Vec.new<MethodSummary>()
+    for method in entity.methods {
+        let params = Vec.new<str>()
+        for param in method.params { params.push(param.name.clone()) }
+        methods.push(MethodSummary { name: method.name.clone(), display_name: method.givenname.clone(), parameters: params, return_type: engine_type_wire(method.return_type) })
+    }
+    let annotations = Vec.new<str>()
+    let tags = Vec.new<str>()
+    let apis = Vec.new<ApiSummary>()
+    for api in entity.apis {
+        apis.push(ApiSummary { name: engine_api_name(api.api_type, entity.name, api.name), api_type: engine_api_type_wire(api.api_type) })
+    }
+    for section in entity.attached_sections {
+        if std.text.lower(section.name) == "apis" {
+            annotations.push("apis")
+            if entity.apis.is_empty() {
+                for api in section.apis {
+                    apis.push(ApiSummary { name: engine_api_name(api.api_type, entity.name, api.name), api_type: engine_api_type_wire(api.api_type) })
+                }
+            }
+            if entity.apis.is_empty() && section.apis.is_empty() {
+                for annotation in section.annotations {
+                    if std.text.lower(annotation.name) == "apis" {
+                        for value in annotation.values {
+                            let kind = modelhike.ApiType.parse(value)
+                            if kind != modelhike.ApiType.Unknown {
+                                apis.push(ApiSummary { name: engine_api_name(kind, entity.name, value), api_type: engine_api_type_wire(kind) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for annotation in entity.annotations {
+        if !annotations.contains(annotation.name) { annotations.push(annotation.name.clone()) }
+    }
+    for tag in entity.tags {
+        tags.push(tag.name.clone())
+    }
+    EntitySummary {
+        name: entity.name.clone(),
+        display_name: entity.givenname.clone(),
+        kind: entity.artifact_kind.as_str(),
+        properties,
+        methods,
+        annotations,
+        tags,
+        apis,
+    }
+}
+
+/// Maps a DTO into the entity summary shape, treating it as a data
+/// transfer object rather than a domain entity.
+priv fn engine_map_dto(ms: modelhike.ModelSpace, dto: modelhike.DtoObject) -> EntitySummary {
+    let properties = Vec.new<PropertySummary>()
+    for prop in dto.properties {
+        properties.push(PropertySummary { name: prop.name.clone(), display_name: prop.givenname.clone(), type_name: engine_type_wire(prop.type_info), required: engine_required_wire(prop.required) })
+    }
+    let methods = Vec.new<MethodSummary>()
+    for method in dto.methods {
+        let params = Vec.new<str>()
+        for param in method.params { params.push(param.name.clone()) }
+        methods.push(MethodSummary { name: method.name.clone(), display_name: method.givenname.clone(), parameters: params, return_type: engine_type_wire(method.return_type) })
+    }
+    let annotations = Vec.new<str>()
+    let apis = Vec.new<ApiSummary>()
+    for api in dto.apis { apis.push(ApiSummary { name: engine_api_name(api.api_type, dto.name, api.name), api_type: engine_api_type_wire(api.api_type) }) }
+    for section in dto.attached_sections {
+        if std.text.lower(section.name) == "apis" {
+            annotations.push("apis")
+            if dto.apis.is_empty() {
+                for api in section.apis { apis.push(ApiSummary { name: engine_api_name(api.api_type, dto.name, api.name), api_type: engine_api_type_wire(api.api_type) }) }
+            }
+            if dto.apis.is_empty() && section.apis.is_empty() {
+                for annotation in section.annotations {
+                    if std.text.lower(annotation.name) == "apis" {
+                        for value in annotation.values {
+                            let kind = modelhike.ApiType.parse(value)
+                            if kind != modelhike.ApiType.Unknown { apis.push(ApiSummary { name: engine_api_name(kind, dto.name, value), api_type: engine_api_type_wire(kind) }) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for annotation in dto.annotations { if !annotations.contains(annotation.name) { annotations.push(annotation.name.clone()) } }
+    let tags = Vec.new<str>()
+    for tag in dto.tags { tags.push(tag.name.clone()) }
+    EntitySummary {
+        name: dto.name.clone(),
+        display_name: dto.givenname.clone(),
+        kind: dto.artifact_kind.as_str(),
+        properties,
+        methods,
+        annotations,
+        tags,
+        apis,
+    }
+}
+
+priv fn engine_map_module(ms: modelhike.ModelSpace, module_id: modelhike.ModuleId) -> ModuleSummary {
+    let module = ms.modules[module_id.index()]
+    let objects = Vec.new<EntitySummary>()
+    for i in 0..module.entity_ids.len() {
+        let entity = ms.entities[module.entity_ids[i].index()]
+        objects.push(engine_map_entity(ms, entity, module, i))
+    }
+    for dto_id in module.dto_ids {
+        objects.push(engine_map_dto(ms, ms.dtos[dto_id.index()]))
+    }
+    let submodules = Vec.new<ModuleSummary>()
+    for id in module.submodule_ids { submodules.push(engine_map_module(ms, id)) }
+    ModuleSummary { name: module.name.clone(), display_name: module.givenname.clone(), objects, submodules }
+}
+
+priv fn engine_module_for_container(ms: modelhike.ModelSpace, container: modelhike.C4Container) -> Vec<modelhike.ModuleId> {
+    let out = Vec.new<modelhike.ModuleId>()
+    for member in container.module_members {
+        let wanted = engine_normalize_name(member.name)
+        for i in 0..ms.modules.len() {
+            let module = ms.modules[i]
+            if module.level == 3 && (engine_normalize_name(module.name) == wanted || engine_normalize_name(module.givenname) == wanted) {
+                out.push(modelhike.ModuleId.new(i))
+            }
+        }
+    }
+    out
+}
+
+priv fn engine_count_module(ms: modelhike.ModelSpace, m: ModuleSummary, mut summary: ModelSummary) {
+    summary.module_count += 1
+    for object in m.objects {
+        summary.entity_count += 1
+        summary.property_count += object.properties.len()
+        summary.method_count += object.methods.len()
+        summary.api_count += object.apis.len()
+    }
+    for sub in m.submodules { engine_count_module(ms, sub, mut summary) }
+}
+
+priv fn engine_explain_space(ms: modelhike.ModelSpace, move diagnostics: Vec<modelhike.Diagnostic>) -> ExplanationResult {
+    let sorted_diagnostics = engine_sort_diagnostics(diagnostics)
+    let containers = Vec.new<ContainerSummary>()
+    let summary = ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 }
+    for container in ms.containers {
+        let modules = Vec.new<ModuleSummary>()
+        for module_id in engine_module_for_container(ms, container) {
+            let mapped = engine_map_module(ms, module_id)
+            engine_count_module(ms, mapped, mut summary)
+            modules.push(move mapped)
+        }
+        summary.container_count += 1
+        containers.push(ContainerSummary { name: container.name.clone(), display_name: container.givenname.clone(), container_type: "unKnown", modules })
+    }
+    ExplanationResult { containers, diagnostics: move sorted_diagnostics, summary }
+}
+
+/// Absolutizes a directory path for the `noModelFiles` diagnostic: relative
+/// inputs resolve against the process working directory.
+/// The result joins relative paths onto the working directory and standardizes
+/// `.`/`..` components WITHOUT resolving symlinks (reports `/tmp/...`, not
+/// `/private/tmp/...`).
+priv fn engine_absolutize(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let joined = if path.starts_with("/") { path.clone() } else {
+        // Relative inputs resolve against the real working directory (getcwd),
+        // not the inherited `PWD`.
+        let cwd = if engine_resolve_output_root(".") is .Some(resolved) { resolved } else { std.sys.Env.var("PWD") ?? "." }
+        if cwd.ends_with("/") { "${cwd}${path}" } else { "${cwd}/${path}" }
+    }
+    let parts = Vec.new<str>()
+    for part in std.text.split(joined, "/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+            continue
+        }
+        parts.push(part.clone())
+    }
+    let out = std.text.Builder.new()
+    for part in parts {
+        out.push_byte('/')
+        out.push_str(part)
+    }
+    if parts.is_empty() { return "/" }
+    out.finish()
+}
+
+priv fn engine_no_model_files_diagnostic(path: str) -> modelhike.Diagnostic needs { std.sys.Env, std.sys.Fs } {
+    modelhike.Diagnostic.new(.Error, .None, "noModelFiles(\"${engine_absolutize(path)}\")", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+}
+
+/// `Some(dirPath)` when the input is a directory containing no domain
+/// `.modelhike` files — `noModelFiles` is raised while
+/// resolving the input, and every engine entry point converts that throw
+/// into a single error diagnostic on its result type.
+priv fn engine_empty_dir_path(input: ModelInput) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if input is .Directory(path) {
+        let loaded = modelhike.InputResolver.load_file_or_directory(path)?
+        if !loaded.has_domain_files() { return .Some(path.clone()) }
+    }
+    .None
+}
+
+priv fn engine_load_space(e: ModelHikeEngine, move input: ModelInput) -> modelhike.ModelSpace needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let loaded = input.resolve()?
+    let syntax_errors = modelhike.validate_syntax_errors(loaded)
+    let parsed = modelhike.ModelFileParser.parse_loaded(move loaded)
+    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    ms.diagnostics = syntax_errors
+    ms
+}
+
+priv fn engine_load_and_validate(e: ModelHikeEngine, move input: ModelInput) -> Vec<modelhike.Diagnostic> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let loaded = input.resolve()?
+    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
+    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    if engine_pipeline_failed(ms) { return [engine_pipeline_failed_diagnostic()].to_vec() }
+    engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded))
+}
+
+pub fn ModelHikeEngine.validate(e: ModelHikeEngine, move input: ModelInput) -> ValidationResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return ValidationResult.new(false, [engine_no_model_files_diagnostic(path)].to_vec())
+    }
+    let diagnostics = engine_load_and_validate(e, move input)?
+    ValidationResult.new(diagnostics.is_empty(), move diagnostics)
+}
+
+/// Invalid annotations raise `E615` while loading the model, so every
+/// command — including load-only ones — surfaces these parse errors.
+priv fn engine_invalid_annotation_diagnostics(ms: modelhike.ModelSpace) -> Vec<modelhike.Diagnostic> {
+    let out = Vec.new<modelhike.Diagnostic>()
+    modelhike.validate_invalid_annotation_lines_pub(mut out, ms)
+    out
+}
+
+/// Parse-time errors surfaced by load-only commands: syntax errors recorded
+/// while loading plus invalid annotation lines, mirroring load-time errors.
+priv fn engine_parse_error_diagnostics(ms: modelhike.ModelSpace) -> Vec<modelhike.Diagnostic> {
+    let out = ms.diagnostics.clone()
+    for d in engine_invalid_annotation_diagnostics(ms) { out.push(d.clone()) }
+    engine_sort_diagnostics(out)
+}
+
+pub fn ModelHikeEngine.explain(e: ModelHikeEngine, move input: ModelInput) -> ExplanationResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: [engine_no_model_files_diagnostic(path)].to_vec(),
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    }
+    let ms = engine_load_space(e, move input)?
+    if engine_pipeline_failed(ms) {
+        return ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: [engine_pipeline_failed_diagnostic()].to_vec(),
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    }
+    let parse_errors = engine_parse_error_diagnostics(ms)
+    if !parse_errors.is_empty() {
+        return ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: parse_errors,
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    }
+    engine_explain_space(ms, ms.diagnostics.clone())
+}
+
+priv fn engine_find_in_module(module: ModuleSummary, wanted: str) -> Option<EntitySummary> {
+    for object in module.objects {
+        if engine_normalize_name(object.name) == wanted || engine_normalize_name(object.display_name) == wanted {
+            return .Some(object.clone())
+        }
+    }
+    for submodule in module.submodules {
+        if engine_find_in_module(submodule, wanted) is .Some(found) { return .Some(move found) }
+    }
+    .None
+}
+
+priv fn engine_find_entity(explanation: ExplanationResult, query: str) -> Option<EntitySummary> {
+    let wanted = engine_normalize_name(query)
+    for container in explanation.containers {
+        for module in container.modules {
+            if engine_find_in_module(module, wanted) is .Some(found) { return .Some(move found) }
+        }
+    }
+    .None
+}
+
+/// Reference type normalization: trim, keep text after the last
+/// `@`, strip at the first `.` and first `[`, then normalize.
+priv fn dep_normalized_reference_type(raw: str) -> str {
+    let t = std.text.trim(raw)
+    let bytes = std.bytes.of_str(t)
+    let at: u64 = t.len()
+    for i in 0..t.len() {
+        if bytes[i] == '@' { at = i }
+    }
+    let start = if at < t.len() { at + 1 } else { 0 }
+    let stop: u64 = t.len()
+    for i in start..t.len() {
+        if bytes[i] == '.' || bytes[i] == '[' { stop = i; break }
+    }
+    engine_normalize_name(fix_slice(t, start, stop))
+}
+
+/// Target reference extraction: text after the last `@`, cut at
+/// the first `.`.
+priv fn dep_extract_target_reference(raw: str) -> Option<str> {
+    let t = std.text.trim(raw)
+    let bytes = std.bytes.of_str(t)
+    let at: u64 = t.len()
+    for i in 0..t.len() {
+        if bytes[i] == '@' { at = i }
+    }
+    if at >= t.len() { return .None }
+    let stop: u64 = t.len()
+    for i in (at + 1)..t.len() {
+        if bytes[i] == '.' { stop = i; break }
+    }
+    .Some(fix_slice(t, at + 1, stop))
+}
+
+priv fn dep_key3(d: DependentInfo) -> str {
+    "${d.entity_name}|${d.location}|${d.reference_kind}"
+}
+
+priv fn dep_key4(d: DependentInfo) -> str {
+    "${d.entity_name}|${d.location}|${d.reference_kind}|${d.raw_value}"
+}
+
+priv fn dep_sort(mut deps: Vec<DependentInfo>) {
+    deps.sort_by(|a: DependentInfo, b: DependentInfo| -> std.Ordering { dep_key3(a).cmp(dep_key3(b)) })
+}
+
+priv fn dep_collect_module(module: ModuleSummary, wanted: str, mut out: Vec<DependentInfo>) {
+    for object in module.objects {
+        for property in object.properties {
+            if dep_normalized_reference_type(property.type_name) == wanted {
+                out.push(DependentInfo {
+                    entity_name: object.display_name.clone(),
+                    location: "property ${property.display_name}",
+                    reference_kind: "propertyType",
+                    raw_value: property.type_name.clone(),
+                })
+            }
+            if dep_extract_target_reference(property.type_name) is .Some(target) {
+                if engine_normalize_name(target) == wanted {
+                    out.push(DependentInfo {
+                        entity_name: object.display_name.clone(),
+                        location: "property ${property.display_name} constraint target",
+                        reference_kind: "constraintRef",
+                        raw_value: target.clone(),
+                    })
+                }
+            }
+        }
+        for method in object.methods {
+            if dep_normalized_reference_type(method.return_type) == wanted {
+                out.push(DependentInfo {
+                    entity_name: object.display_name.clone(),
+                    location: "method ${method.display_name} return type",
+                    reference_kind: "methodReturnType",
+                    raw_value: method.return_type.clone(),
+                })
+            }
+        }
+        for annotation in object.annotations {
+            if engine_normalize_name(annotation) == wanted {
+                out.push(DependentInfo {
+                    entity_name: object.display_name.clone(),
+                    location: "annotation",
+                    reference_kind: "annotation",
+                    raw_value: annotation.clone(),
+                })
+            }
+        }
+        for tag in object.tags {
+            if engine_normalize_name(tag) == wanted {
+                out.push(DependentInfo {
+                    entity_name: object.display_name.clone(),
+                    location: "tag",
+                    reference_kind: "tag",
+                    raw_value: tag.clone(),
+                })
+            }
+        }
+    }
+    for submodule in module.submodules {
+        dep_collect_module(submodule, wanted, mut out)
+    }
+}
+
+/// Snapshot-based dependents collected from the explanation summary.
+priv fn engine_snapshot_dependents(explanation: ExplanationResult, query: str) -> Vec<DependentInfo> {
+    let wanted = engine_normalize_name(query)
+    let out = Vec.new<DependentInfo>()
+    for container in explanation.containers {
+        for module in container.modules {
+            dep_collect_module(module, wanted, mut out)
+        }
+    }
+    dep_sort(mut out)
+    out
+}
+
+/// Type equality: plain lowercased `objectString` equality —
+/// a field-qualified query only matches the exact same field-qualified type.
+priv fn dep_type_matches(type_info: modelhike.TypeInfo, query_lower: str) -> bool {
+    std.text.lower(type_info.object_string()) == query_lower
+}
+
+priv fn dep_collect_live_object(entity_name: str, props: [modelhike.Property], methods: [modelhike.MethodObject], wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
+    for prop in props {
+        for constraint in prop.applied_constraints {
+            if engine_normalize_name(constraint) == wanted {
+                out.push(DependentInfo {
+                    entity_name: entity_name.clone(),
+                    location: "property ${prop.givenname} applied constraint",
+                    reference_kind: "appliedConstraint",
+                    raw_value: constraint.clone(),
+                })
+            }
+        }
+        if prop.applied_default_expression is .Some(expr) && engine_normalize_name(expr) == wanted {
+            out.push(DependentInfo {
+                entity_name: entity_name.clone(),
+                location: "property ${prop.givenname} default expression",
+                reference_kind: "defaultExpression",
+                raw_value: "@${expr}",
+            })
+        }
+    }
+    for method in methods {
+        for param in method.params {
+            if dep_type_matches(param.type_info, query_lower) {
+                out.push(DependentInfo {
+                    entity_name: entity_name.clone(),
+                    location: "method ${method.givenname} parameter ${param.name}",
+                    reference_kind: "methodParamType",
+                    raw_value: engine_type_debug_wire(param.type_info),
+                })
+            }
+        }
+    }
+}
+
+priv fn dep_collect_live_module(ms: modelhike.ModelSpace, module: modelhike.C4Component, wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
+    for id in module.entity_ids {
+        let entity = ms.entities[id.index()]
+        dep_collect_live_object(entity.givenname, entity.properties, entity.methods, wanted, query_lower, mut out)
+    }
+    for id in module.dto_ids {
+        let dto = ms.dtos[id.index()]
+        dep_collect_live_object(dto.givenname, dto.properties, dto.methods, wanted, query_lower, mut out)
+    }
+    for id in module.submodule_ids {
+        dep_collect_live_module(ms, ms.modules[id.index()], wanted, query_lower, mut out)
+    }
+}
+
+/// Live-model dependents: applied
+/// constraints, default expressions, method parameter types, plus top-level
+/// module expressions and named constraints.
+priv fn engine_live_dependents(ms: modelhike.ModelSpace, query: str) -> Vec<DependentInfo> {
+    let wanted = engine_normalize_name(query)
+    let query_lower = std.text.lower(query)
+    let out = Vec.new<DependentInfo>()
+    for container in ms.containers {
+        for module_id in engine_module_for_container(ms, container) {
+            let module = ms.modules[module_id.index()]
+            dep_collect_live_module(ms, module, wanted, query_lower, mut out)
+            for expr in module.expressions {
+                if dep_type_matches(expr.type_info, query_lower) {
+                    out.push(DependentInfo {
+                        entity_name: "[module] ${module.givenname}",
+                        location: "expression ${expr.givenname} type",
+                        reference_kind: "moduleExpression",
+                        raw_value: engine_type_debug_wire(expr.type_info),
+                    })
+                }
+            }
+            for constraint in module.named_constraints {
+                if engine_normalize_name(constraint.name) == wanted {
+                    out.push(DependentInfo {
+                        entity_name: "[module] ${module.givenname}",
+                        location: "named constraint",
+                        reference_kind: "namedConstraint",
+                        raw_value: constraint.name.clone(),
+                    })
+                }
+            }
+        }
+    }
+    // deduplicate by entity|location|kind|rawValue, preserving first occurrence
+    let deduped = Vec.new<DependentInfo>()
+    let seen = Vec.new<str>()
+    for dep in out {
+        let key = dep_key4(dep)
+        if !seen.contains(key) {
+            seen.push(key.clone())
+            deduped.push(dep.clone())
+        }
+    }
+    deduped
+}
+
+/// Merges snapshot and live dependents:
+/// live entries whose entity|location|kind already exists are dropped, then
+/// everything is sorted lexicographically by the same triple.
+priv fn engine_merge_dependents(snapshot_deps: Vec<DependentInfo>, live_deps: Vec<DependentInfo>) -> Vec<DependentInfo> {
+    let all = Vec.new<DependentInfo>()
+    for dep in snapshot_deps { all.push(dep.clone()) }
+    for dep in live_deps {
+        let key = dep_key3(dep)
+        let exists = for existing in snapshot_deps {
+            if dep_key3(existing) == key { break true }
+        } else { false }
+        if !exists { all.push(dep.clone()) }
+    }
+    dep_sort(mut all)
+    all
+}
+
+priv fn engine_dependents(ms: modelhike.ModelSpace, explanation: ExplanationResult, query: str) -> Vec<DependentInfo> {
+    let snapshot_deps = engine_snapshot_dependents(explanation, query)
+    let live_deps = engine_live_dependents(ms, query)
+    engine_merge_dependents(snapshot_deps, live_deps)
+}
+
+pub fn ModelHikeEngine.inspect(e: ModelHikeEngine, move input: ModelInput, entity_name: str) -> InspectionResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics: [engine_no_model_files_diagnostic(path)].to_vec() }
+    }
+    let loaded = input.resolve()?
+    let parsed = modelhike.ModelFileParser.parse_loaded(move loaded)
+    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    let parse_errors = engine_parse_error_diagnostics(ms)
+    let explanation = if engine_pipeline_failed(ms) {
+        ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: [engine_pipeline_failed_diagnostic()].to_vec(),
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    } else if !parse_errors.is_empty() {
+        ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: parse_errors,
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    } else {
+        engine_explain_space(ms, ms.diagnostics.clone())
+    }
+    let found = engine_find_entity(explanation, entity_name)
+    let diagnostics = explanation.diagnostics.clone()
+    if found is .None {
+        diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Entity '${entity_name}' was not found in the loaded model.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+        return InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics }
+    }
+    if found is .Some(entity) {
+        let artifacts = Vec.new<str>()
+        for api in entity.apis { artifacts.push("${api.api_type}: ${api.name}") }
+        let references = Vec.new<ReferenceInfo>()
+        for dep in engine_snapshot_dependents(explanation, entity.name) {
+            references.push(ReferenceInfo { container_name: "", entity_name: dep.entity_name.clone(), module_name: "", property_name: dep.location.clone(), reference_type: dep.raw_value.clone() })
+        }
+        return InspectionResult { entity: .Some(move entity), references, generated_artifacts: artifacts, diagnostics }
+    }
+    InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics }
+}
+
+pub fn ModelHikeEngine.what_depends_on(e: ModelHikeEngine, move input: ModelInput, entity_name: str, change: Option<str>, new_name: Option<str>) -> DependencyResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return DependencyResult { entity: entity_name.clone(), dependents: Vec.new<DependentInfo>(), breaking_changes: Vec.new<BreakingChange>(), diagnostics: [engine_no_model_files_diagnostic(path)].to_vec() }
+    }
+    let ms = engine_load_space(e, move input)?
+    let parse_errors = engine_parse_error_diagnostics(ms)
+    let failed = engine_pipeline_failed(ms) || !parse_errors.is_empty()
+    let diagnostics = if engine_pipeline_failed(ms) { [engine_pipeline_failed_diagnostic()].to_vec() }
+        else if !parse_errors.is_empty() { parse_errors }
+        else { ms.diagnostics.clone() }
+    let explanation = if failed {
+        ExplanationResult {
+            containers: Vec.new<ContainerSummary>(),
+            diagnostics: diagnostics.clone(),
+            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
+        }
+    } else {
+        engine_explain_space(ms, ms.diagnostics.clone())
+    }
+    let dependents = engine_dependents(ms, explanation, entity_name)
+    let breaking = Vec.new<BreakingChange>()
+    if change is .Some(kind) {
+        for dep in dependents {
+            let hint = if kind == "rename" {
+                let nn = if new_name is .Some(n) { n.clone() } else { "???" }
+                "Rename '${entity_name}' to '${nn}' in ${dep.location} of '${dep.entity_name}' (currently '${dep.raw_value}')"
+            } else if kind == "remove" {
+                "Remove or replace reference to '${entity_name}' in ${dep.location} of '${dep.entity_name}' (currently '${dep.raw_value}')"
+            } else {
+                "Update ${dep.location} of '${dep.entity_name}' (references '${entity_name}')"
+            }
+            breaking.push(BreakingChange {
+                current_value: dep.raw_value.clone(),
+                entity_name: dep.entity_name.clone(),
+                location: dep.location.clone(),
+                fix_hint: hint,
+            })
+        }
+    }
+    if dependents.is_empty() && change is .None {
+        diagnostics.push(modelhike.Diagnostic.new(.Info, .None, "No dependents found for '${entity_name}'.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+    }
+    DependencyResult { entity: entity_name.clone(), dependents, breaking_changes: breaking, diagnostics }
+}
+
+priv fn engine_collect_types(modules: [ModuleSummary], container: str, mut out: Vec<TypeListItem>) {
+    for module in modules {
+        for object in module.objects {
+            out.push(TypeListItem { name: object.display_name.clone(), kind: object.kind.clone(), module: module.display_name.clone(), container: container.clone() })
+        }
+        engine_collect_types(module.submodules, container, mut out)
+    }
+}
+
+pub fn ModelHikeEngine.list_types(e: ModelHikeEngine, move input: ModelInput) -> TypeListResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let explanation = e.explain(move input)?
+    let types = Vec.new<TypeListItem>()
+    for container in explanation.containers {
+        engine_collect_types(container.modules, container.display_name, mut types)
+    }
+    types.sort_by(|a: TypeListItem, b: TypeListItem| -> std.Ordering { "${a.container}|${a.module}|${a.name}".cmp("${b.container}|${b.module}|${b.name}") })
+    TypeListResult { types, diagnostics: explanation.diagnostics.clone(), containers: explanation.containers.clone() }
+}
+
+/// Extracts the unresolved type name from a DSL property line, stripping
+/// cardinality `[...]`, `@Target` and `(annotation)` suffixes.
+/// The unresolved type token of a property line. For a reference type such
+/// as `Ref@Custmer.id` this is the target after `@` (cut at `.`), so the
+/// autofix rewrites `Ref@Custmer.id` to `Ref@Customer.id` and keeps the
+/// prefix and field intact (a naive fixer would replace the `Ref` prefix
+/// and produce `Customer@Custmer.id`).
+priv fn extract_unresolved_type_name(line_content: str) -> Option<str> {
+    let trimmed = std.text.trim(line_content)
+    let bytes = std.bytes.of_str(trimmed)
+    let colon: u64 = trimmed.len()
+    for i in 0..trimmed.len() {
+        if bytes[i] == ':' { colon = i; break }
+    }
+    if colon >= trimmed.len() { return .None }
+    let part = std.text.trim(fix_slice(trimmed, colon + 1, trimmed.len()))
+    let pb = std.bytes.of_str(part)
+    let stop: u64 = part.len()
+    for i in 0..part.len() {
+        let c = pb[i]
+        if c == '[' || c == '(' { stop = i; break }
+    }
+    let type_part = std.text.trim(fix_slice(part, 0, stop))
+    let tb = std.bytes.of_str(type_part)
+    let at: Option<u64> = .None
+    for i in 0..type_part.len() {
+        if tb[i] == '@' { at = .Some(i) }
+    }
+    let target_part = if at is .Some(a) { std.text.trim(fix_slice(type_part, a + 1, type_part.len())) } else { type_part.clone() }
+    let rb = std.bytes.of_str(target_part)
+    let target_stop: u64 = target_part.len()
+    for i in 0..target_part.len() {
+        if rb[i] == '.' { target_stop = i; break }
+    }
+    let out = std.text.trim(fix_slice(target_part, 0, target_stop))
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn fix_slice(s: str, from: u64, to: u64) -> str {
+    let out = std.text.Builder.new()
+    let end = if to > s.len() { s.len() } else { to }
+    if from < end { out.push_str_range(s, from, end - from) }
+    out.finish()
+}
+
+priv struct PendingFix {
+    line_no: u64,
+    action: FixAction,
+    kind: PendingFixKind,
+    unresolved: str,
+    resolved: str,
+}
+
+@derive(Copy)
+priv enum PendingFixKind {
+    ReplaceType,
+    InsertBlankLine,
+}
+
+/// Collects fixable vs unfixable diagnostics:
+/// `W301` resolves via the first `didYouMean` replacement (or single-option
+/// `availableOptions` fallback), `E618` inserts a blank line.
+priv fn engine_collect_fixes(diagnostics: [modelhike.Diagnostic]) -> (Vec<PendingFix>, Vec<modelhike.Diagnostic>) {
+    let fixes = Vec.new<PendingFix>()
+    let unfixable = Vec.new<modelhike.Diagnostic>()
+    for diagnostic in diagnostics {
+        if !(diagnostic.code is .Some(_)) || diagnostic.source is .None {
+            unfixable.push(diagnostic.clone())
+            continue
+        }
+        let code = if diagnostic.code is .Some(c) { c.clone() } else { "" }
+        let span = if diagnostic.source is .Some(s) { s.clone() } else { continue }
+        if code == "W301" {
+            if extract_unresolved_type_name(span.line_content) is .Some(unresolved) {
+                let replacement = Option<str>.None
+                for suggestion in diagnostic.suggestions {
+                    if suggestion.kind == modelhike.SuggestionKind.DidYouMean {
+                        replacement = if suggestion.replacement is .Some(r) { .Some(r.clone()) } else if suggestion.options.len() > 0 { .Some(suggestion.options[0].clone()) } else { .None }
+                        break
+                    }
+                }
+                if replacement is .None {
+                    for suggestion in diagnostic.suggestions {
+                        if suggestion.kind == modelhike.SuggestionKind.AvailableOptions && suggestion.options.len() == 1 {
+                            replacement = .Some(suggestion.options[0].clone())
+                            break
+                        }
+                    }
+                }
+                if replacement is .Some(resolved) {
+                    fixes.push(PendingFix {
+                        line_no: span.line,
+                        action: FixAction { action: "Replaced '${unresolved}' with '${resolved}'", code: "W301", line: span.line, message: diagnostic.message.clone() },
+                        kind: PendingFixKind.ReplaceType,
+                        unresolved: unresolved.clone(),
+                        resolved: resolved.clone(),
+                    })
+                } else {
+                    unfixable.push(diagnostic.clone())
+                }
+            } else {
+                unfixable.push(diagnostic.clone())
+            }
+        } else if code == "E618" {
+            if diagnostic.message.contains("Insert a blank line before") {
+                fixes.push(PendingFix {
+                    line_no: span.line,
+                    action: FixAction { action: "Inserted blank line before line ${span.line}", code: "E618", line: span.line, message: diagnostic.message.clone() },
+                    kind: PendingFixKind.InsertBlankLine,
+                    unresolved: "",
+                    resolved: "",
+                })
+            } else {
+                unfixable.push(diagnostic.clone())
+            }
+        } else {
+            unfixable.push(diagnostic.clone())
+        }
+    }
+    (fixes, unfixable)
+}
+
+/// Applies fixes line-by-line in reverse line order so line numbers stay
+/// stable.
+priv fn engine_apply_fixes(fixes: [PendingFix], content: str) -> (str, Vec<FixAction>) {
+    if fixes.is_empty() { return (content.clone(), Vec.new<FixAction>()) }
+    let lines = Vec.new<str>()
+    for line in std.text.split(content, "\n") { lines.push(line.clone()) }
+    let applied = Vec.new<FixAction>()
+    // group line numbers, sorted descending
+    let line_nos = Vec.new<u64>()
+    for fix in fixes {
+        if !line_nos.contains(fix.line_no) { line_nos.push(fix.line_no) }
+    }
+    line_nos.sort_by(|a: u64, b: u64| -> std.Ordering { b.cmp(a) })
+    for line_no in line_nos {
+        let line_index = line_no - 1
+        if line_no == 0 || line_index > lines.len() { continue }
+        for fix in fixes {
+            if fix.line_no != line_no { continue }
+            if fix.kind is .ReplaceType {
+                if line_index < lines.len() {
+                    let before = lines[line_index].clone()
+                    let after = std.text.replace(before, fix.unresolved, fix.resolved)
+                    if after != before {
+                        lines[line_index] = after.clone()
+                        applied.push(fix.action.clone())
+                    }
+                }
+            } else if fix.kind is .InsertBlankLine {
+                let prev_blank = line_index > 0 && std.text.trim(lines[line_index - 1]).is_empty()
+                if !prev_blank && line_index <= lines.len() {
+                    let rebuilt = Vec.new<str>()
+                    for i in 0..lines.len() {
+                        if i == line_index { rebuilt.push("") }
+                        rebuilt.push(lines[i].clone())
+                    }
+                    if line_index >= lines.len() { rebuilt.push("") }
+                    lines = move rebuilt
+                    applied.push(fix.action.clone())
+                }
+            }
+        }
+    }
+    (std.text.join(lines, "\n"), applied)
+}
+
+pub fn ModelHikeEngine.fix(e: ModelHikeEngine, move input: ModelInput, codes: Vec<str>) -> FixResult needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if input is .Directory(_) {
+        let err = Vec.new<modelhike.Diagnostic>()
+        err.push(modelhike.Diagnostic.new(.Error, .None, "fix command requires single file or stdin input, not directory", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+        return FixResult {
+            fixed: false,
+            model: .None,
+            applied: Vec.new<FixAction>(),
+            remaining: Vec.new<modelhike.Diagnostic>(),
+            diagnostics: err,
+        }
+    }
+    let original = match input {
+        .Content(content) => content.clone(),
+        .File(path) => std.sys.Fs.read_text(path)?,
+        .Directory(path) => "",
+    }
+    let loaded = input.resolve()?
+    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
+    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    let all_diagnostics = if engine_pipeline_failed(ms) { [engine_pipeline_failed_diagnostic()].to_vec() } else { engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded)) }
+    let filtered = Vec.new<modelhike.Diagnostic>()
+    for diagnostic in all_diagnostics {
+        let selected = if codes.is_empty() {
+            true
+        } else if diagnostic.code is .Some(code) {
+            engine_contains(codes, code)
+        } else {
+            false
+        }
+        if selected { filtered.push(diagnostic.clone()) }
+    }
+    let (pending, unfixable) = engine_collect_fixes(filtered)
+    let (modified, applied) = engine_apply_fixes(pending, original)
+    FixResult {
+        fixed: unfixable.is_empty() && !applied.is_empty(),
+        model: .Some(if !applied.is_empty() { modified.clone() } else { original.clone() }),
+        applied,
+        remaining: unfixable,
+        diagnostics: all_diagnostics,
+    }
+}
+
+priv fn engine_blueprint_names(e: ModelHikeEngine) -> Vec<str> {
+    let finder = modelhike_blueprints.OfficialBlueprintFinder.new()
+    finder.blueprints_available()
+}
+
+priv fn engine_check(name: str, pass: bool, pass_detail: str, fail_detail: str, fail_hint: str) -> PreflightCheck {
+    PreflightCheck {
+        name: name.clone(),
+        status: if pass { "pass" } else { "fail" },
+        detail: if pass { pass_detail.clone() } else { fail_detail.clone() },
+        fix_hint: if pass { "" } else { fail_hint.clone() },
+    }
+}
+
+priv fn preflight_join(names: [str]) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    for name in names {
+        if i > 0 { out.push_str(", ") }
+        out.push_str(name)
+        i += 1
+    }
+    out.finish()
+}
+
+priv fn preflight_contains(haystack: [str], needle: str) -> bool {
+    for x in haystack { if x == needle { return true } }
+    false
+}
+
+priv fn preflight_line_all_equals(line: str) -> bool {
+    if line.is_empty() { return false }
+    let bytes = std.bytes.of_str(line)
+    for i in 0..line.len() {
+        if bytes[i] != '=' { return false }
+    }
+    true
+}
+
+priv fn preflight_map(containers: Vec<ContainerSummary>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for c in containers { out.push(c.display_name.clone()) }
+    out
+}
+
+priv fn preflight_has_error(diagnostics: [modelhike.Diagnostic]) -> bool {
+    for diagnostic in diagnostics {
+        if diagnostic.severity is .Error { return true }
+    }
+    false
+}
+
+priv fn preflight_has_code(diagnostics: [modelhike.Diagnostic], needle: str) -> bool {
+    for diagnostic in diagnostics {
+        if diagnostic.code is .Some(code) && code == needle { return true }
+    }
+    false
+}
+
+priv fn preflight_tag_upsert(mut tags: Vec<(str, str)>, name: str, blueprint: str) {
+    for entry in mut tags {
+        if entry.0 == name {
+            entry.1 = blueprint.clone()
+            return
+        }
+    }
+    tags.push((name.clone(), blueprint.clone()))
+}
+
+/// Parses valid inline container-header `#blueprint(name)` tags from raw
+/// model text, mapping the metadata-normalized container name to the blueprint
+/// name. Container headers use the same `ParserUtil.parse_name_metadata`
+/// interpretation as the DSL parser, so tags, attributes, quoted names, and
+/// inline descriptions do not become part of the scanned container name.
+priv fn preflight_parse_blueprint_tags(content: str) -> Vec<(str, str)> {
+    let result = Vec.new<(str, str)>()
+    let lines = std.text.split(content, "\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = std.text.trim(lines[i])
+        if preflight_line_all_equals(line) && line.len() >= 3 {
+            let name_index = i + 1
+            if name_index < lines.len() {
+                let header = std.text.trim(lines[name_index])
+                let fence_index = name_index + 1
+                if fence_index < lines.len() {
+                    let fence = std.text.trim(lines[fence_index])
+                    if preflight_line_all_equals(fence) && fence.len() >= 4 {
+                        if modelhike.ParserUtil.parse_name_metadata(header) is .Some(meta) {
+                            for tag in meta.tags {
+                                if std.text.lower(tag.name) == "blueprint" && tag.arg is .Some(bp) && !bp.is_empty() {
+                                    preflight_tag_upsert(mut result, meta.name, bp)
+                                }
+                            }
+                        }
+                        i = fence_index + 1
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    result
+}
+
+/// Resolves input through the same loader used by validation and returns the
+/// domain model source texts. Directory inputs contribute every loaded domain
+/// file. Resolution failures are deliberately empty here; validation reports
+/// the authoritative diagnostic for the same input.
+priv fn preflight_model_contents(input: ModelInput) -> Vec<str> needs { std.sys.Fs } {
+    let contents = Vec.new<str>()
+    let loaded = try {
+        Option<modelhike.LoadedInput>.Some(input.resolve()?)
+    } catch {
+        std.sys.IoError { .. } => Option<modelhike.LoadedInput>.None,
+        std.Malformed { .. } => Option<modelhike.LoadedInput>.None,
+    }
+    if loaded is .Some(loaded_input) {
+        for file in loaded_input.domain_files {
+            contents.push(file.content.clone())
+        }
+    }
+    contents
+}
+
+priv fn preflight_tag_lookup(tags: [(str, str)], name: str) -> Option<str> {
+    for entry in tags {
+        if entry.0 == name { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
+pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>) -> PreflightResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let model_contents = preflight_model_contents(input)
+    let validation = e.validate(input.clone())?
+    let checks = Vec.new<PreflightCheck>()
+    let has_syntax_errors = preflight_has_error(validation.diagnostics)
+    checks.push(PreflightCheck {
+        name: "syntax_valid",
+        status: if has_syntax_errors { "fail" } else { "pass" },
+        detail: if has_syntax_errors { "Model has parse/syntax errors" } else { "Model parses successfully" },
+        fix_hint: if has_syntax_errors { "Fix syntax errors shown in diagnostics" } else { "" },
+    })
+    let has_unresolved_types = preflight_has_code(validation.diagnostics, "W301")
+    checks.push(PreflightCheck {
+        name: "types_resolved",
+        status: if has_unresolved_types { "fail" } else { "pass" },
+        detail: if has_unresolved_types { "Unresolved type references (W301)" } else { "All types resolved" },
+        fix_hint: if has_unresolved_types { "Use `fix` command or `list-types` to see available types" } else { "" },
+    })
+    let has_unresolved_refs = preflight_has_code(validation.diagnostics, "W302")
+    checks.push(PreflightCheck {
+        name: "references_resolved",
+        status: if has_unresolved_refs { "fail" } else { "pass" },
+        detail: if has_unresolved_refs { "Unresolved constraint references (W302)" } else { "All constraints resolved" },
+        fix_hint: if has_unresolved_refs { "Review constraint expressions (@...) in model" } else { "" },
+    })
+    let has_duplicates = preflight_has_code(validation.diagnostics, "W304") || preflight_has_code(validation.diagnostics, "W305") || preflight_has_code(validation.diagnostics, "W306")
+    checks.push(PreflightCheck {
+        name: "no_duplicates",
+        status: if has_duplicates { "warn" } else { "pass" },
+        detail: if has_duplicates { "Duplicate type/property/method names detected" } else { "No duplicate names" },
+        fix_hint: if has_duplicates { "Review and resolve duplicate names in entities" } else { "" },
+    })
+    let has_unresolved_modules = preflight_has_code(validation.diagnostics, "W303")
+    checks.push(PreflightCheck {
+        name: "modules_resolved",
+        status: if has_unresolved_modules { "fail" } else { "pass" },
+        detail: if has_unresolved_modules { "Unresolved module references (W303)" } else { "All module references resolved" },
+        fix_hint: if has_unresolved_modules { "Check `+ ModuleName` references match defined modules" } else { "" },
+    })
+    let blueprint_listing = e.list_blueprints()?
+    let available = Vec.new<str>()
+    for bp in blueprint_listing.blueprints { available.push(bp.name.clone()) }
+    checks.push(PreflightCheck {
+        name: "blueprints_available",
+        status: if available.len() > 0 { "pass" } else { "warn" },
+        detail: if available.is_empty() { "No blueprints available" } else { "Blueprints available: ${preflight_join(available)}" },
+        fix_hint: if available.is_empty() { "Install blueprints or use --blueprints flag" } else { "" },
+    })
+    if blueprint is .Some(override_blueprint) {
+        let is_valid = preflight_contains(available, override_blueprint)
+        checks.push(PreflightCheck {
+            name: "blueprints_assigned",
+            status: if is_valid { "pass" } else { "fail" },
+            detail: if is_valid { "Blueprint override '${override_blueprint}' is valid" } else { "Blueprint '${override_blueprint}' not found in available blueprints" },
+            fix_hint: if is_valid { "" } else { "Available: ${preflight_join(available)}" },
+        })
+    } else {
+        // `explain` returns empty containers whenever loading throws, so
+        // any error-severity parse diagnostic empties the container list here.
+        let container_names = if preflight_has_error(validation.diagnostics) {
+            Vec.new<str>()
+        } else {
+            let explanation = e.explain(input.clone())?
+            preflight_map(explanation.containers)
+        }
+        if container_names.is_empty() {
+            checks.push(PreflightCheck {
+                name: "blueprints_assigned",
+                status: "fail",
+                detail: "No containers found in model",
+                fix_hint: "Define at least one container using === ContainerName ====",
+            })
+        } else {
+            let tagged = Vec.new<(str, str)>()
+            for content in model_contents {
+                for entry in preflight_parse_blueprint_tags(content) {
+                    preflight_tag_upsert(mut tagged, entry.0, entry.1)
+                }
+            }
+            let untagged = Vec.new<str>()
+            for name in container_names {
+                if preflight_tag_lookup(tagged, name) is .None { untagged.push(name.clone()) }
+            }
+            if untagged.is_empty() {
+                let details = Vec.new<str>()
+                for name in container_names {
+                    if preflight_tag_lookup(tagged, name) is .Some(bp) {
+                        details.push("${name} → ${bp}")
+                    }
+                }
+                let invalid = Vec.new<str>()
+                for entry in tagged {
+                    if !preflight_contains(available, entry.1) && !invalid.contains(entry.1) { invalid.push(entry.1.clone()) }
+                }
+                if !invalid.is_empty() {
+                    checks.push(PreflightCheck {
+                        name: "blueprints_assigned",
+                        status: "fail",
+                        detail: "Unknown blueprint(s): ${preflight_join(invalid)}. Assigned: ${std.text.join(details, "; ")}",
+                        fix_hint: "Available: ${preflight_join(available)}",
+                    })
+                } else {
+                    checks.push(PreflightCheck {
+                        name: "blueprints_assigned",
+                        status: "pass",
+                        detail: std.text.join(details, "; "),
+                        fix_hint: "",
+                    })
+                }
+            } else {
+                checks.push(PreflightCheck {
+                    name: "blueprints_assigned",
+                    status: "fail",
+                    detail: "Containers missing #blueprint(...) tag: ${preflight_join(untagged)}",
+                    fix_hint: "Add #blueprint(name) inside each container block, or use --blueprint flag",
+                })
+            }
+        }
+    }
+    let any_fail = false
+    let any_warn = false
+    for check in checks {
+        if check.status == "fail" { any_fail = true }
+        if check.status == "warn" { any_warn = true }
+    }
+    let recommendation = if any_fail {
+        "Fix failing checks before generation"
+    } else if any_warn {
+        "Ready to generate (with warnings)"
+    } else {
+        "Ready to generate"
+    }
+    PreflightResult { ready: !any_fail, checks, recommendation, diagnostics: validation.diagnostics.clone() }
+}
+
+pub fn ModelHikeEngine.list_blueprints(e: ModelHikeEngine) -> BlueprintListResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let infos = Vec.new<BlueprintInfo>()
+    let known_names = engine_blueprint_names(e)
+    for name in known_names {
+        infos.push(BlueprintInfo.new(name))
+    }
+    let overlay = if e.blueprints_path is .Some(path) && path != "" {
+        Option<str>.Some(path.clone())
+    } else if std.sys.Env.var("MODELHIKE_BLUEPRINTS") is .Some(env_path) && env_path != "" {
+        Option<str>.Some(env_path)
+    } else {
+        Option<str>.None
+    }
+    if overlay is .Some(path) {
+        if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir {
+            let entries = std.sys.Fs.list(path)?
+            for entry in entries {
+                if entry.kind == std.sys.FileKind.Dir {
+                    if !engine_contains(known_names, entry.name) {
+                        known_names.push(entry.name.clone())
+                        infos.push(BlueprintInfo.new(entry.name))
+                    }
+                }
+            }
+        }
+    }
+    infos.sort_by(|a: BlueprintInfo, b: BlueprintInfo| -> std.Ordering { a.name.cmp(b.name) })
+    BlueprintListResult.new(infos, Vec.new<modelhike.Diagnostic>())
+}
+
+pub fn ModelHikeEngine.dsl_schema_markdown(_e: ModelHikeEngine) -> DslMarkdownSchemaResult {
+    DslMarkdownSchemaResult.new(modelhike.DslSchema.bundled())
+}
+
+priv fn engine_overlay_path(e: ModelHikeEngine) -> Option<str> needs { std.sys.Env } {
+    if e.blueprints_path is .Some(path) && path != "" { return .Some(path.clone()) }
+    if std.sys.Env.var("MODELHIKE_BLUEPRINTS") is .Some(path) && path != "" { return .Some(path) }
+    .None
+}
+
+priv fn engine_aggregator(e: ModelHikeEngine) -> modelhike.BlueprintAggregator needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let agg = modelhike.BlueprintAggregator.new()
+    let finder = modelhike_blueprints.OfficialBlueprintFinder.new()
+    for name in finder.blueprints_available() {
+        if finder.bundle(name) is .Some(bundle) { agg.add_embedded(move bundle) }
+    }
+    if engine_overlay_path(e) is .Some(path) { let _ = agg.add_local_root(path)? }
+    agg
+}
+
+priv fn engine_available_blueprint_names(e: ModelHikeEngine) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    // `names()` already merges the embedded set with the local overlay roots
+    // and returns them sorted alphabetically.
+    engine_aggregator(e)?.names()
+}
+
+priv fn engine_bundle_named(e: ModelHikeEngine, name: str) -> Option<modelhike.BlueprintAssetBundle> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let agg = engine_aggregator(e)?
+    agg.bundle_named(name)?
+}
+
+priv fn engine_find_container(ms: modelhike.ModelSpace, wanted: str) -> Option<modelhike.ContainerId> {
+    for i in 0..ms.containers.len() {
+        let container = ms.containers[i]
+        if container.name == wanted || container.givenname == wanted || engine_normalize_name(container.name) == engine_normalize_name(wanted) || engine_normalize_name(container.givenname) == engine_normalize_name(wanted) {
+            return .Some(modelhike.ContainerId.new(i))
+        }
+    }
+    .None
+}
+
+priv fn engine_selected_containers(ms: modelhike.ModelSpace, names: [str]) -> Vec<modelhike.ContainerId> {
+    let out = Vec.new<modelhike.ContainerId>()
+    if names.is_empty() {
+        for i in 0..ms.containers.len() { out.push(modelhike.ContainerId.new(i)) }
+        return out
+    }
+    for name in names {
+        if engine_find_container(ms, name) is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+priv fn engine_merge_plan(move base: modelhike.ArtifactPlan, move addition: modelhike.ArtifactPlan) -> modelhike.ArtifactPlan {
+    for i in 0..addition.artifacts.len() { base.artifacts.push(addition.artifacts[i].clone()) }
+    for i in 0..addition.diagnostics.len() { base.diagnostics.push(addition.diagnostics[i].clone()) }
+    base.aborted = base.aborted || addition.aborted
+    base
+}
+
+/// Hydration throws when a container references a module that does not
+/// exist, so every command surfaces a lone `pipelineFailed` error instead of
+/// structured validation output. Detect that exact condition here.
+/// The hydrate/link phase fails when a container ends up with no
+/// resolved modules at all — either no `+ Module` members or none that
+/// resolve. A container with at least one resolved module keeps going and
+/// reports W303 for the unresolved members.
+priv fn engine_pipeline_failed(ms: modelhike.ModelSpace) -> bool {
+    for container in ms.containers {
+        let resolved = false
+        for member in container.module_members {
+            let wanted = engine_normalize_name(member.name)
+            for module in ms.modules {
+                if module.level == 3 && (engine_normalize_name(module.name) == wanted || engine_normalize_name(module.givenname) == wanted) { resolved = true }
+            }
+        }
+        if !resolved { return true }
+    }
+    false
+}
+
+priv fn engine_pipeline_failed_diagnostic() -> modelhike.Diagnostic {
+    modelhike.Diagnostic.new(.Error, .None, "pipelineFailed", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+}
+
+/// Diagnostic deduplication: first occurrence wins on
+/// severity|code|message|file|line, then diagnostics sort by severity rank,
+/// code, and message.
+pub fn engine_sort_diagnostics(move items: Vec<modelhike.Diagnostic>) -> Vec<modelhike.Diagnostic> {
+    let out = Vec.new<modelhike.Diagnostic>()
+    let seen = Vec.new<str>()
+    for d in items {
+        let file = if d.source is .Some(span) { span.file.clone() } else { "" }
+        let line: u64 = if d.source is .Some(span) { span.line } else { 0 }
+        let code = if d.code is .Some(c) { c.clone() } else { "" }
+        let key = "${d.severity.as_str()}|${code}|${d.message}|${file}|${line}"
+        if !seen.contains(key) {
+            seen.push(move key)
+            out.push(d.clone())
+        }
+    }
+    out.sort_by(|a: modelhike.Diagnostic, b: modelhike.Diagnostic| -> std.Ordering {
+        let ra = engine_severity_rank(a.severity)
+        let rb = engine_severity_rank(b.severity)
+        if ra != rb { return ra.cmp(rb) }
+        let ca = if a.code is .Some(c) { c.clone() } else { "" }
+        let cb = if b.code is .Some(c) { c.clone() } else { "" }
+        let by_code = ca.cmp(cb)
+        if by_code != .Equal { return by_code }
+        a.message.cmp(b.message)
+    })
+    out
+}
+
+priv fn engine_severity_rank(severity: modelhike.DiagnosticSeverity) -> u8 {
+    match severity {
+        .Error => 0u8,
+        .Warning => 1u8,
+        .Info => 2u8,
+        .Hint => 3u8,
+    }
+}
+
+priv fn engine_render_input(e: ModelHikeEngine, move input: ModelInput) -> (modelhike.ModelSpace, Vec<modelhike.Diagnostic>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let loaded = input.resolve()?
+    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
+    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    if engine_pipeline_failed(ms) { return (ms, [engine_pipeline_failed_diagnostic()].to_vec()) }
+    let diagnostics = engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded))
+    (ms, diagnostics)
+}
+
+priv fn engine_resolve_output_root(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.resolve(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn engine_target_error_result(message: str, persist: bool, output_path: Option<str>) -> GenerationResult {
+    let diagnostics = Vec.new<modelhike.Diagnostic>()
+    diagnostics.push(modelhike.Diagnostic.new(.Error, .None, message, .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+    GenerationResult {
+        files: Vec.new<GeneratedFile>(),
+        tree: "",
+        diagnostics,
+        persisted: false,
+        output_directory: if persist { output_path.clone() } else { .None },
+    }
+}
+
+pub fn ModelHikeEngine.generate_with_persist(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>, containers: Vec<str>, system_views: Vec<str>, output_path: Option<str>, persist: bool) -> GenerationResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // Generation target validation order: conflicting kinds,
+    // blueprint override without target, then unsupported system targeting.
+    if !containers.is_empty() && !system_views.is_empty() {
+        return engine_target_error_result("conflictingGenerationTargetKinds", persist, output_path)
+    }
+    if blueprint is .Some(_) && containers.is_empty() && system_views.is_empty() {
+        return engine_target_error_result("blueprintOverrideRequiresTarget", persist, output_path)
+    }
+    if !system_views.is_empty() {
+        return engine_target_error_result("unsupportedGenerationTargetKind(\"system views\")", persist, output_path)
+    }
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return engine_target_error_result("noModelFiles(\"${engine_absolutize(path)}\")", persist, output_path)
+    }
+    let (ms, validation_diagnostics) = engine_render_input(e, move input)?
+    // Generation is never reached when the pipeline carries error-severity
+    // diagnostics (the pipeline throws first), so the result has no files.
+    let has_errors = false
+    for diagnostic in validation_diagnostics {
+        if diagnostic.severity is .Error { has_errors = true }
+    }
+    if has_errors {
+        return GenerationResult {
+            files: Vec.new<GeneratedFile>(),
+            tree: "",
+            diagnostics: validation_diagnostics.clone(),
+            persisted: false,
+            output_directory: if persist { output_path.clone() } else { .None },
+        }
+    }
+    let selected = engine_selected_containers(ms, containers)
+    let combined = modelhike.ArtifactPlan.new()
+    for container_id in selected {
+        let container = ms.containers[container_id.index()]
+        let blueprint_name = if blueprint is .Some(override_name) { override_name.clone() } else if container.blueprint_tag() is .Some(tagged) { tagged } else { "" }
+        if blueprint_name.is_empty() {
+            combined.diagnostics.push(modelhike.GenerateCodePass.w307(container, engine_blueprint_names(e)))
+            continue
+        }
+        if engine_bundle_named(e, blueprint_name)? is .Some(bundle) {
+            if modelhike.BlueprintAssetBundle.has_file(bundle, "main.ss") {
+                let part = modelhike.GenerateCodePass.render_container(ms, container_id, bundle)
+                let abort_after = part.aborted
+                combined = engine_merge_plan(move combined, move part)
+                if abort_after { break }
+            } else {
+                combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .Some("E101"), "Blueprint '${blueprint_name}' is missing required entry-point 'main.ss'. Generation cannot proceed.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+            }
+        } else {
+            // Blueprint lookup-failure diagnostic for both the
+            // `--blueprint` override and the `#blueprint(...)` tag paths.
+            // The blueprint is resolved detached from source, so the span
+            // carries the placeholder `App-State` identity with lineNo -1
+            // (encoded via the u64-wrap sentinel).
+            let available = engine_available_blueprint_names(e)?
+            let span = modelhike.SourceSpan { file: "App-State", start_byte: 0, end_byte: 0, line: 18446744073709551615, col: 0, line_content: "App-State", level: 0 }
+            combined.diagnostics.push(modelhike.Diagnostic.new(
+                .Error,
+                .Some("E502"),
+                modelhike.Suggestions.lookup_failure_message("There is no blueprint called '${blueprint_name}'.", blueprint_name, available, .Some("available blueprints")),
+                .Some(move span),
+                Vec.new<modelhike.DiagnosticSuggestion>(),
+            ))
+        }
+    }
+    for diagnostic in validation_diagnostics { combined.diagnostics.push(diagnostic.clone()) }
+    combined.diagnostics = engine_sort_diagnostics(combined.diagnostics.clone())
+    let outdir = Option<str>.None
+    if persist {
+        let requested = if output_path is .Some(x) { x.clone() } else { "modelhike-output" }
+        let publisher = modelhike.Publisher.new(requested, false)
+        let publish_failed = try {
+            let _ = publisher.publish(combined)?
+            false
+        } catch {
+            modelhike.PublishError.InvalidPath(_) | modelhike.PublishError.IoFailure(_) => true,
+        }
+        if publish_failed {
+            combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Generation output could not be persisted safely.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+            // Nothing reached disk — do not report files as produced.
+            combined.artifacts = Vec.new<modelhike.GeneratedArtifact>()
+        }
+        outdir = engine_resolve_output_root(requested)
+    }
+    let has_errors = false
+    for d in combined.diagnostics { if d.severity is .Error { has_errors = true } }
+    if has_errors {
+        return GenerationResult {
+            files: Vec.new<GeneratedFile>(),
+            tree: "",
+            diagnostics: combined.diagnostics.clone(),
+            persisted: false,
+            output_directory: if persist { outdir } else { .None },
+        }
+    }
+    GenerationResult.from_plan(combined, persist, outdir)
+}
+
+pub fn ModelHikeEngine.generate(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>, containers: Vec<str>, system_views: Vec<str>, output_path: Option<str>) -> GenerationResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    e.generate_with_persist(move input, blueprint, containers, system_views, output_path, true)?
+}
+
+pub fn ModelHikeEngine.dry_run(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>, containers: Vec<str>, system_views: Vec<str>) -> GenerationResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    e.generate_with_persist(move input, blueprint, containers, system_views, .None, false)?
+}
+
+pub fn ModelHikeEngine.generate_inline(e: ModelHikeEngine, move input: ModelInput, inline_json: str, containers: Vec<str>, persist: bool, output_path: Option<str>) -> GenerationResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    if engine_empty_dir_path(input)? is .Some(path) {
+        return engine_target_error_result("noModelFiles(\"${engine_absolutize(path)}\")", persist, output_path)
+    }
+    let parsed_snapshot = modelhike.InlineBlueprintSnapshot.from_json(inline_json)
+    // The entry-point script is checked before running the model
+    // pipeline and reports the caught `EngineError` description as the
+    // single error diagnostic.
+    if parsed_snapshot is .Some(early_snapshot) && !early_snapshot.to_asset_bundle().has_file("main.ss") {
+        return engine_target_error_result("inlineBlueprintMissingMainScript", persist, output_path)
+    }
+    let (ms, validation_diagnostics) = engine_render_input(e, move input)?
+    let combined = modelhike.ArtifactPlan.new()
+    if parsed_snapshot is .Some(snapshot) {
+        let selected = engine_selected_containers(ms, containers)
+        if selected.is_empty() && ms.containers.is_empty() && containers.is_empty() {
+            combined = modelhike.GenerateCodePass.render_inline(ms, modelhike.ContainerId.new(0), snapshot)
+        } else {
+            for container_id in selected {
+                let part = modelhike.GenerateCodePass.render_inline(ms, container_id, snapshot)
+                if selected.len() > 1 { part = part.add_prefix(modelhike.GenerateCodePass.output_folder_suffix(ms.containers[container_id.index()])) }
+                let abort_after = part.aborted
+                combined = engine_merge_plan(move combined, move part)
+                if abort_after { break }
+            }
+        }
+    } else {
+        combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Inline blueprint JSON could not be parsed.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+    }
+    for diagnostic in validation_diagnostics { combined.diagnostics.push(diagnostic.clone()) }
+    combined.diagnostics = engine_sort_diagnostics(combined.diagnostics.clone())
+    let outdir = Option<str>.None
+    if persist {
+        let requested = if output_path is .Some(x) { x.clone() } else { "modelhike-output" }
+        let publisher = modelhike.Publisher.new(requested, false)
+        let publish_failed = try {
+            let _ = publisher.publish(combined)?
+            false
+        } catch {
+            modelhike.PublishError.InvalidPath(_) | modelhike.PublishError.IoFailure(_) => true,
+        }
+        if publish_failed {
+            combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Generation output could not be persisted safely.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+            combined.artifacts = Vec.new<modelhike.GeneratedArtifact>()
+        }
+        outdir = .Some(requested)
+    }
+    let has_errors = false
+    for d in combined.diagnostics { if d.severity is .Error { has_errors = true } }
+    if has_errors {
+        return GenerationResult {
+            files: Vec.new<GeneratedFile>(),
+            tree: "",
+            diagnostics: combined.diagnostics.clone(),
+            persisted: false,
+            output_directory: if persist { outdir } else { .None },
+        }
+    }
+    GenerationResult.from_plan(combined, persist, outdir)
+}

@@ -1,0 +1,117 @@
+namespace modelhike_cli
+
+// Minimal HTTP/1.1 types + codec for the localhost playground server.
+
+pub struct HttpRequest {
+    pub method: str,
+    pub path: str,
+    pub query: str,
+    pub body: Vec<u8>,
+}
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub content_type: str,
+    pub body: Vec<u8>,
+}
+
+pub fn HttpResponse.new(status: u16, content_type: str, move body: Vec<u8>) -> HttpResponse {
+    HttpResponse { status, content_type: content_type.clone(), body }
+}
+
+pub fn HttpResponse.ok_json(json: str) -> HttpResponse {
+    HttpResponse.new(200, "application/json; charset=utf-8", std.bytes.of_str(json))
+}
+
+pub fn HttpResponse.ok_html(html: str) -> HttpResponse {
+    HttpResponse.new(200, "text/html; charset=utf-8", std.bytes.of_str(html))
+}
+
+pub fn HttpResponse.ok_js(js: str) -> HttpResponse {
+    HttpResponse.new(200, "application/javascript; charset=utf-8", std.bytes.of_str(js))
+}
+
+pub fn HttpResponse.ok_bytes(content_type: str, move bytes: Vec<u8>) -> HttpResponse {
+    HttpResponse.new(200, content_type, move bytes)
+}
+
+pub fn HttpResponse.not_found() -> HttpResponse {
+    HttpResponse.new(404, "text/plain; charset=utf-8", std.bytes.of_str("Not Found"))
+}
+
+/// Parses one HTTP/1.1 request head+body from a byte buffer. Returns `.None`
+/// when the buffer is malformed or incomplete.
+pub fn http_parse_request(move bytes: Vec<u8>) -> Option<HttpRequest> {
+    let head_end = http_find_header_end(bytes)
+    if head_end == 0 { return .None }
+    let head = std.bytes.Bytes.from_vec(bytes[0..head_end].to_vec()).into_str_lossy()
+    let lines = std.text.split(head, "\r\n")
+    if lines.is_empty() { return .None }
+    let parts = std.text.split(lines[0], " ")
+    if parts.len() < 2 { return .None }
+    let target = parts[1].clone()
+    let content_length: u64 = 0
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.len() > 15 {
+            let prefix_b = std.text.Builder.new()
+            prefix_b.push_str_range(line, 0, 15)
+            if std.text.lower(prefix_b.finish()) == "content-length:" {
+                let value_b = std.text.Builder.new()
+                value_b.push_str_range(line, 15, line.len() - 15)
+                content_length = std.text.parse_u64(std.text.trim(value_b.finish())) ?? 0
+            }
+        }
+    }
+    let body_start = head_end + 4
+    if body_start + content_length > bytes.len() { return .None }
+    let body = bytes[body_start..body_start + content_length].to_vec()
+    let path = target.clone()
+    let query = ""
+    if target.contains("?") {
+        let halves = std.text.split(target, "?")
+        path = halves[0].clone()
+        if halves.len() > 1 { query = halves[1].clone() }
+    }
+    .Some(HttpRequest { method: parts[0].clone(), path, query: query.clone(), body })
+}
+
+priv fn http_find_header_end(bytes: [u8]) -> u64 {
+    if bytes.len() < 4 { return 0 }
+    let i: u64 = 0
+    while i + 3 < bytes.len() {
+        if bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n' {
+            return i
+        }
+        i += 1
+    }
+    0
+}
+
+pub fn http_status_text(status: u16) -> str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+/// Serializes the response. When `omit_body` is set (HEAD requests, RFC
+/// 9110), the `Content-Length` header still reflects the body length but no
+/// body bytes are written.
+pub fn http_serialize_response(r: HttpResponse, omit_body: bool) -> Vec<u8> {
+    let head = std.text.Builder.new()
+    head.push_str("HTTP/1.1 ${r.status} ${http_status_text(r.status)}\r\n")
+    head.push_str("Content-Type: ${r.content_type}\r\n")
+    head.push_str("Content-Length: ${r.body.len()}\r\n")
+    head.push_str("Connection: close\r\n")
+    head.push_str("Cache-Control: no-store\r\n")
+    head.push_str("\r\n")
+    let out = std.bytes.of_str(head.finish())
+    if !omit_body {
+        for b in r.body { out.push(b) }
+    }
+    out
+}

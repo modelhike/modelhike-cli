@@ -1,0 +1,43 @@
+namespace modelhike_cli
+
+@derive(Eq, Show)
+pub enum ModelInput {
+    Content(str),
+    File(str),
+    Directory(str),
+}
+
+priv fn input_basename(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if bytes[i] == '/' { start = i + 1 }
+    }
+    let out = std.text.Builder.new()
+    out.push_str_range(path, start, path.len() - start)
+    out.finish()
+}
+
+priv fn input_rebase_identifiers(move loaded: modelhike.LoadedInput) -> modelhike.LoadedInput {
+    for file in mut loaded.domain_files {
+        file.identifier = input_basename(file.identifier)
+    }
+    loaded
+}
+
+pub fn ModelInput.resolve(input: ModelInput) -> modelhike.LoadedInput needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    match input {
+        .Content(content) => modelhike.InlineModelLoader.single("stdin.modelhike", content).load(),
+        .File(path) => input_rebase_identifiers(modelhike.InputResolver.load_file_or_directory(path)?),
+        .Directory(path) => input_rebase_identifiers(modelhike.InputResolver.load_file_or_directory(path)?),
+    }
+}
+
+pub fn ModelInput.read_stdin() -> ModelInput needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in(mut bytes)?
+        if n == 0 { break }
+    }
+    .Content(bytes.to_str() ?? "")
+}

@@ -1,0 +1,22 @@
+namespace modelhike_cli
+
+@derive(Eq, Copy)
+pub enum ToolExitCode {
+    Success,
+    Warnings,
+    Errors,
+    ParseFailure,
+    GenerationFailure,
+    UsageError,
+}
+
+pub fn ToolExitCode.as_u8(code: ToolExitCode) -> u8 {
+    match code {
+        .Success => 0,
+        .Warnings => 1,
+        .Errors => 2,
+        .ParseFailure => 3,
+        .GenerationFailure => 4,
+        .UsageError => 64,
+    }
+}

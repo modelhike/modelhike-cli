@@ -1,0 +1,468 @@
+namespace modelhike_cli
+
+test "generation exit distinguishes partial output errors and warnings" {
+    let error = modelhike.Diagnostic.new(.Error, .None, "error", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+    let warning = modelhike.Diagnostic.new(.Warning, .None, "warning", .None, Vec.new<modelhike.DiagnosticSuggestion>())
+    let result = GenerationResult { files: Vec.new<GeneratedFile>(), tree: "", diagnostics: [error].to_vec(), persisted: false, output_directory: .None }
+    assert cli_generation_exit(result) == 4u8
+    result.files.push(GeneratedFile { path: "x", content: "", template_name: .None, object_name: .None })
+    assert cli_generation_exit(result) == 2u8
+    let inspection = InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics: [warning].to_vec() }
+    assert cli_inspection_exit(inspection) == 1u8
+}
+
+test "cli validate writes exact compact human success output with MemFs and captured stdio" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        let rc = cli_dispatch(["validate", "--input", "/model/app.modelhike", "--format", "human"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Valid: yes\nDiagnostics: 0\nErrors: 0\nWarnings: 0\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "cli validate warning exits one and emits json diagnostic" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/warning.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nSubscription\n============\n** id: ID\n* customer: Custome\n")?
+        let rc = cli_dispatch(["validate", "--input", "/model/warning.modelhike", "--format", "json"].to_vec())?
+        assert rc == 1
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"code\" : \"W301\"")
+        assert out.contains("\"highestSeverity\" : \"warning\"")
+    }
+}
+
+test "cli invalid command exits usage and writes stderr usage text" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let rc = cli_dispatch(["not-a-command"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Error: Unexpected argument 'not-a-command'\nUsage: modelhike <subcommand>\n  See 'modelhike --help' for more information.\n"
+    }
+}
+
+test "cli stdin input resolves through stdio capture" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")
+        let rc = cli_dispatch(["validate", "--input", "-", "--format", "json"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"valid\" : true")
+    }
+}
+
+test "cli misspelled subcommand suggests closest match and exits usage" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let rc = cli_dispatch(["validat"].to_vec())?
+        assert rc == 64
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("Error: Unexpected argument 'validat'. Did you mean 'validate'?")
+    }
+}
+
+test "cli unknown subcommand without close match keeps exact plain message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let rc = cli_dispatch(["zzzzunknown"].to_vec())?
+        assert rc == 64
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("Error: Unexpected argument 'zzzzunknown'")
+        assert !err.contains("Did you mean")
+    }
+}
+
+test "cli misspelled flags suggest closest known flag" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let rc = cli_dispatch(["validate", "--inpt", "/model/x.modelhike"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Did you mean '--input'?")
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let rc = cli_dispatch(["generate", "--bluprint", "x"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Did you mean '--blueprint'?")
+    }
+}
+
+priv fn cli_test_model() -> str {
+    "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n"
+}
+
+priv fn cli_e2e_model() -> str {
+    """
+    ===
+    APIs #blueprint(api-nestjs-monorepo)
+    ====
+    + Billing
+
+    === Billing ===
+
+    Customer
+    ========
+    ** id: ID
+    * name: String
+
+    Order
+    =====
+    ** id: ID
+    * customer: Reference@Customer
+    * total: Float
+    """
+}
+
+priv fn cli_write_e2e_model() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("/model")?
+    std.sys.write_text("/model/app.modelhike", cli_e2e_model())?
+}
+
+priv fn cli_inline_blueprint_json() -> str {
+    "{\"name\":\"probe\",\"files\":{\"\":{\"main.ss\":\"render-file \\\"out\\\" as \\\"out.txt\\\"\",\"out.teso\":\"{{ @container.name }}\"}}}"
+}
+
+test "cli equals syntax parses like the argument parser" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", cli_test_model())?
+        let rc = cli_dispatch(["validate", "--input=/model/app.modelhike", "--format=json"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"valid\" : true")
+    }
+}
+
+test "cli invalid format value exits 64 with argument parser error text" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", cli_test_model())?
+        let rc = cli_dispatch(["validate", "--input", "/model/app.modelhike", "--format", "xml"].to_vec())?
+        assert rc == 64
+        let expected = "Error: The value 'xml' is invalid for '--format <format>'\nHelp:  --format <format>  Output format.\nUsage: modelhike validate [--input <input>] [--format <format>] [--blueprints <blueprints>]\n  See 'modelhike validate --help' for more information.\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == expected
+    }
+}
+
+test "cli missing format value exits 64 with missing value error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["validate", "--format"].to_vec())?
+        assert rc == 64
+        let expected = "Error: Missing value for '--format <format>'\nHelp:  --format <format>  Output format.\nUsage: modelhike validate [--input <input>] [--format <format>] [--blueprints <blueprints>]\n  See 'modelhike validate --help' for more information.\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == expected
+    }
+}
+
+test "cli inspect without entity exits 64 with missing argument error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["inspect"].to_vec())?
+        assert rc == 64
+        let expected = "Error: Missing expected argument '<entity>'\nHelp:  <entity>  Entity name to inspect.\nUsage: modelhike inspect <entity> [--input <input>] [--format <format>]\n  See 'modelhike inspect --help' for more information.\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == expected
+    }
+}
+
+test "cli inspect accepts options before the positional entity" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/app.modelhike", cli_test_model())?
+        let rc = cli_dispatch(["inspect", "--input", "/model/app.modelhike", "--format", "json", "Customer"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"name\" : \"Customer\"")
+    }
+}
+
+test "cli empty directory input exits 2 with noModelFiles error diagnostic" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.Fs.create_dir("/model/empty")?
+        let rc = cli_dispatch(["validate", "--input", "/model/empty", "--format", "json"].to_vec())?
+        assert rc == 2
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("noModelFiles")
+        assert out.contains("\"severity\" : \"error\"")
+    }
+}
+
+test "cli missing file input exits 3 with json notFound envelope" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["inspect", "Customer", "--input", "/model/nope.modelhike"].to_vec())?
+        assert rc == 3
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("notFound(\\\"")
+        assert out.contains("\\/model\\/nope.modelhike")
+    }
+}
+
+test "cli invalid utf8 stdin exits 3 with invalidUTF8 envelope" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Stdio.Capture.feed([0xFFu8, 0xFEu8])
+        let rc = cli_dispatch(["validate", "--input", "-", "--format", "json"].to_vec())?
+        assert rc == 3
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("invalidUTF8")
+    }
+}
+
+test "cli invalid utf8 model file exits 3 with invalidUTF8 envelope" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.Fs.write("/model/bad.modelhike", [0xFFu8, 0xFEu8].to_vec())?
+        let rc = cli_dispatch(["validate", "--input", "/model/bad.modelhike", "--format", "json"].to_vec())?
+        assert rc == 3
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("invalidUTF8")
+    }
+}
+
+test "cli validate rejects unexpected positional arguments" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["validate", "foo"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Error: Unexpected argument 'foo'")
+    }
+}
+
+test "cli inline generate missing input exits 64 with missing argument error" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["inline-generate"].to_vec())?
+        assert rc == 64
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("Error: Missing expected argument '--input <input>'")
+    }
+}
+
+test "cli inline generate missing file exits 4 with fileNotFound envelope" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/nope.modelhike", "--inline-blueprint", "{\"name\":\"x\",\"files\":{}}"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("fileNotFound")
+    }
+}
+
+test "cli explain emits structural summary end to end" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["explain", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"containerCount\" : 1")
+        assert out.contains("\"moduleCount\" : 1")
+        assert out.contains("\"entityCount\" : 2")
+        assert out.contains("\"apiCount\" : 10")
+        assert out.contains("\"name\" : \"Customer\"")
+        assert out.contains("\"name\" : \"Order\"")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "cli inspect and reverse dependencies expose reference edges end to end" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["inspect", "Order", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"name\" : \"Order\"")
+        assert out.contains("\"name\" : \"customer\"")
+        assert out.contains("\"name\" : \"total\"")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["what-depends-on", "Customer", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"entity\" : \"Customer\"")
+        assert out.contains("\"entityName\" : \"Order\"")
+        assert out.contains("\"referenceKind\" : \"constraintRef\"")
+        assert out.contains("\"referenceKind\" : \"propertyType\"")
+        assert out.contains("\"rawValue\" : \"Ref@Customer\"")
+    }
+}
+
+test "cli list-types fix and preflight complete their command-specific flows" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["list-types", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"name\" : \"Customer\"")
+        assert out.contains("\"name\" : \"Order\"")
+        assert out.contains("\"module\" : \"Billing\"")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/warning.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n\nOrder\n=====\n** id: ID\n* customer: Custome\n")?
+        let rc = cli_dispatch(["fix", "--input", "/model/warning.modelhike", "--codes", "W301", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"fixed\" : true")
+        assert out.contains("customer: Customer")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["preflight", "--input", "/model/app.modelhike", "--blueprint", "api-nestjs-monorepo", "--format", "json"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"ready\" : true")
+    }
+}
+
+test "cli list-blueprints and dsl schema are available without model input" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["list-blueprints", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("api-nestjs-monorepo")
+        assert out.contains("api-springboot-monorepo")
+        assert out.contains("web-react-app")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["dsl-schema-in-markdown", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"modelHikeDSL\"")
+        assert out.contains("\"codeLogicDSL\"")
+        assert out.contains("\"templateSoupDSL\"")
+    }
+}
+
+test "cli validate merges directory files and attributes secondary-file warnings" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/a.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        std.sys.write_text("/model/z.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nOrder\n=====\n** id: ID\n* customer: Reference@Customer\n* missing: MissingType\n")?
+        let rc = cli_dispatch(["validate", "--input", "/model", "--format", "json"].to_vec())?
+        assert rc == 1
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"code\" : \"W301\"")
+        assert out.contains("\"fileIdentifier\" : \"z.modelhike\"")
+        assert out.contains("known types: Customer, Order, Reference")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.create_dir("/model")?
+        std.sys.write_text("/model/a.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n")?
+        std.sys.write_text("/model/z.modelhike", "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nOrder\n=====\n** id: ID\n* customer: Reference@Customer\n")?
+        let rc = cli_dispatch(["validate", "--input", "/model", "--format", "json"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"valid\" : true")
+    }
+}
+
+test "cli generation target validation errors precede rendering" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--blueprint", "api-nestjs-monorepo", "--format", "json"].to_vec())?
+        assert rc == 4
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("blueprintOverrideRequiresTarget")
+        assert out.contains("\"fileCount\" : 0")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--container", "APIs", "--system-view", "Platform", "--format", "json"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("conflictingGenerationTargetKinds")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--system-view", "Platform", "--format", "json"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("unsupportedGenerationTargetKind")
+    }
+}
+
+test "cli scalar options use last occurrence and format matching is case sensitive" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["validate", "--input", "/missing.modelhike", "--input", "/model/app.modelhike", "--format", "json", "--format", "human"].to_vec())?
+        assert rc == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Valid: yes\nDiagnostics: 0\nErrors: 0\nWarnings: 0\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["validate", "--input", "/model/app.modelhike", "--format", "JSON"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Error: The value 'JSON' is invalid for '--format <format>'")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let rc = cli_dispatch(["validate", "--input="].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Error: Missing value for '--input <input>'")
+    }
+}
+
+test "cli dry-run previews official blueprint without persistence" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["dry-run", "--input", "/model/app.modelhike", "--container", "APIs", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"fileCount\" : 54")
+        assert out.contains("\"persisted\" : false")
+        assert !out.contains("\"outputDirectory\"")
+        assert out.contains("APIs\\/package.json")
+        assert out.contains("APIs\\/apps\\/billing\\/src\\/customer\\/controller.ts")
+    }
+}
+
+test "cli generate persists official blueprint files end to end" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--container", "APIs", "--output", "/out", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"fileCount\" : 54")
+        assert out.contains("\"persisted\" : true")
+        assert out.contains("\"outputDirectory\" : \"\\/out\"")
+        assert std.sys.Fs.exists("/out/APIs/package.json")?
+        assert std.sys.Fs.exists("/out/APIs/apps/billing/src/order/controller.ts")?
+        let package_json = std.sys.Fs.read_text("/out/APIs/package.json")?
+        assert package_json.contains("\"scripts\"")
+        let env_text = std.sys.Fs.read_text("/out/APIs/.env")?
+        assert env_text.contains("DATABASE_URL=")
+    }
+}
+
+test "cli inline-generate handles raw input and file blueprints end to end" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let input = "===\nAPIs\n====\n+ Billing\n\n=== Billing ===\n\nCustomer\n========\n** id: ID\n"
+        let rc = cli_dispatch(["inline-generate", "--input", input, "--inline-blueprint", cli_inline_blueprint_json(), "--container", "APIs", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"fileCount\" : 1")
+        assert out.contains("\"persisted\" : false")
+        assert out.contains("\"path\" : \"out.txt\"")
+        assert out.contains("APIs\\n")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        std.sys.write_text("/model/probe.blueprint.json", cli_inline_blueprint_json())?
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/app.modelhike", "--inline-blueprint", "/model/probe.blueprint.json", "--container", "APIs", "--output", "/out", "--format", "json"].to_vec())?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"fileCount\" : 1")
+        assert out.contains("\"persisted\" : true")
+        assert out.contains("\"outputDirectory\" : \"\\/out\"")
+        assert std.sys.Fs.read_text("/out/out.txt")? == "APIs\n"
+    }
+}
+
+test "cli inline-generate reports malformed blueprints and unsupported persist flag" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/app.modelhike", "--inline-blueprint", "not-json", "--format", "json"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("fileNotFound(\\\"not-json\\\")")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/app.modelhike", "--inline-blueprint", "{bad", "--format", "json"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("DecodingError.dataCorrupted")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/app.modelhike", "--inline-blueprint", "{\"name\":\"x\",\"files\":{}}", "--format", "json"].to_vec())?
+        assert rc == 4
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("inlineBlueprintMissingMainScript")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["inline-generate", "--input", "/model/app.modelhike", "--inline-blueprint", cli_inline_blueprint_json(), "--persist"].to_vec())?
+        assert rc == 64
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Error: Unknown option '--persist'")
+    }
+}

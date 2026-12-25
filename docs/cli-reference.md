@@ -1,0 +1,224 @@
+# modelhike CLI Reference
+
+Authoritative reference for the `modelhike` executable, verified line-by-line against `cli/main.blood` and `cli/exit_codes.blood`. Build it with `blood build modelhike_cli.main -o bin/modelhike`; all examples assume the binary is on `PATH` as `modelhike`.
+
+---
+
+## Global behavior
+
+### Argument tokenization
+
+- Both `--flag value` and `--flag=value` forms are accepted for every valued option.
+- A token starting with `-` is never consumed as an option value — with the sole exception of exactly `-` (the stdin marker). `--input --format` therefore reports a missing value for `--input` rather than swallowing `--format`.
+- `--flag=` with an empty value is a **missing-value** error, not an empty string.
+- Scalar options: last occurrence wins. `--container` and `--system-view` are repeatable and collect every occurrence in order.
+- `--format` is case-sensitive and strict (`human` | `json`) for every subcommand except `devtester` (which accepts any value and treats only `json` specially); `wasm-playground` has no `--format` option.
+- `-h` / `--help` anywhere in a subcommand's arguments prints that subcommand's help and exits `0` before any other validation.
+
+### Error precedence
+
+Validation failures are reported in this exact order — the first failure wins:
+
+1. **Value errors** — missing value (`Error: Missing value for '--input <input>'`) or invalid `--format` value (`Error: The value 'yaml' is invalid for '--format <format>'`).
+2. **Missing required arguments** — required options (`inline-generate` requires `--input` and `--inline-blueprint`) then the required `<entity>` positional for `inspect`/`what-depends-on`.
+3. **Unknown options** — `Error: Unknown option '--inptu'` plus a `Did you mean '--input'?` hint when a known flag is within edit distance 2.
+4. **Unexpected positionals** — `Error: Unexpected argument 'extra'` (any positional for subcommands that take none, or a second positional for `inspect`/`what-depends-on`).
+
+Every usage error is a four-part stderr message (error line, optional `Help:` line, `Usage:` line, `See 'modelhike <cmd> --help' for more information.`) and exits `64`.
+
+### Unknown subcommands
+
+`modelhike validte` prints `Error: Unexpected argument 'validte'. Did you mean 'validate'?` when a known subcommand is within edit distance 2, plain `Error: Unexpected argument '<cmd>'` otherwise, and exits `64`. Running with no arguments at all prints `Error: Unexpected argument ''` plus the root usage and exits `64`. `modelhike help` / `modelhike help <subcommand>` / `modelhike --help` print help and exit `0`.
+
+### Input resolution
+
+Unless noted otherwise, `--input` resolves as follows:
+
+| `--input` value | Resolution |
+|---|---|
+| omitted or empty string | `ModelInput.Directory(".")` — the current directory |
+| `-` | stdin; invalid UTF-8 is a resolution failure with message `invalidUTF8` |
+| existing directory | `ModelInput.Directory(path)` — loads every non-`common` `.modelhike` file in deterministic order plus adjacent `common.modelhike`/`main.tconfig` |
+| existing file | `ModelInput.File(path)` — plus adjacent support files; invalid UTF-8 in any loaded file is a resolution failure with message `invalidUTF8` |
+| anything else | resolution failure `notFound("<path>")` with the path exactly as given |
+
+Resolution failures print a JSON error envelope **on stdout** regardless of `--format`:
+
+```json
+{
+  "error" : {
+    "message" : "notFound(\"missing.modelhike\")"
+  }
+}
+```
+
+Other envelope messages: `invalidUTF8`, `fileNotFound("<path>")` (inline-generate only), `noModelFiles("<absolute-dir>")` (a directory without any domain `.modelhike` files), `pipelineFailed` (hydration failure, e.g. a container whose module references all fail to resolve).
+
+### Environment variables
+
+| Variable | Consumers | Effect |
+|---|---|---|
+| `MODELHIKE_BLUEPRINTS` | all engine-driven commands | Local blueprint overlay root when `--blueprints` is absent or empty. Non-directory roots are ignored. |
+| `MODELHIKE_WASM` | `wasm-playground` | Path to a `modelhike_playground.wasm` build overriding the embedded copy when `--wasm` is absent. |
+
+### Exit codes
+
+`ToolExitCode` in `cli/exit_codes.blood`:
+
+| Code | Name | Meaning |
+|---|---|---|
+| `0` | `Success` | Clean run |
+| `1` | `Warnings` | Highest diagnostic severity is warning (also: `fix` did not fully fix, `preflight` not ready, devtester generation diagnostics) |
+| `2` | `Errors` | Error-severity diagnostics present |
+| `3` | `ParseFailure` | Input resolution failure or malformed input on non-generation commands |
+| `4` | `GenerationFailure` | Input resolution failure on generation commands, or generation produced no files while carrying errors |
+| `64` | `UsageError` | Argument/flag/usage errors |
+
+The **diagnostic exit** shared by `validate`/`explain`/`inspect`/`what-depends-on`/`list-types`: errors → `2`, else warnings → `1`, else `0`. The **generation exit** (`generate`/`dry-run`/`inline-generate`): `4` when `files` is empty *and* error-severity diagnostics exist, otherwise the diagnostic exit. `fix` exits `0` when the model was fully repaired, `1` otherwise. `preflight` exits `0` when ready, `1` otherwise. `list-blueprints` and `dsl-schema-in-markdown` always exit `0` on success.
+
+---
+
+## Subcommands
+
+### `validate`
+
+```text
+USAGE: modelhike validate [--input <input>] [--format <format>] [--blueprints <blueprints>]
+```
+
+Runs Load → Hydrate → Annotations → Validate and prints `ValidationResult` (`valid`, `diagnostics`, `summary` counts). Pipeline phases stop before render. Input-resolution failures exit `3`.
+
+```sh
+modelhike validate --input shop/
+cat examples/shop/shop.modelhike | modelhike validate --input - --format json
+```
+
+### `generate`
+
+```text
+USAGE: modelhike generate [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--output <output>] [--format <format>] [--blueprints <blueprints>]
+```
+
+Full pipeline including Persist. `--output` defaults to `modelhike-output` (relative to the working directory). `--blueprint` overrides any `#blueprint(name)` tag **but requires an explicit target** — a bare override with neither `--container` nor `--system-view` fails with `blueprintOverrideRequiresTarget`. Combining `--container` and `--system-view` fails with `conflictingGenerationTargetKinds`; `--system-view` targeting itself currently fails with `unsupportedGenerationTargetKind("system views")`. When no `--container` is given, every container in the model renders. Input-resolution failures exit `4` here (not `3`).
+
+```sh
+modelhike generate --input shop/ --container APIs --output out/
+```
+
+### `dry-run`
+
+```text
+USAGE: modelhike dry-run [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--format <format>] [--blueprints <blueprints>]
+```
+
+Identical targeting and validation to `generate` but nothing is persisted; output is the in-memory artifact preview (`Preview files: N` in human format). The same generation exit-code rules apply.
+
+```sh
+modelhike dry-run --input shop/ --format json
+```
+
+### `inline-generate`
+
+```text
+USAGE: modelhike inline-generate --input <input> --inline-blueprint <inline-blueprint> [--container <container> ...] [--output <output>] [--format <format>]
+```
+
+Generates from self-contained text rather than a blueprint package. **Both options are required.** Dual-mode resolution:
+
+- `--input`: if the value starts with `===` or contains a newline it *is* the model; otherwise it must be an existing file, otherwise `fileNotFound("<value>")`. There is **no** `-` stdin special case.
+- `--inline-blueprint`: if the trimmed value starts with `{` it *is* the blueprint JSON; otherwise it must be an existing file. The JSON is validated strictly against the inline blueprint schema (required `name`, plus `files` or the `scripts`/`templates`/`modifiers`/`folders` string maps); invalid JSON produces `DecodingError.dataCorrupted: Data was corrupted. Debug description: The given data was not valid JSON.` and exit `4`. A snapshot without a `main.ss` entry script fails with `inlineBlueprintMissingMainScript`.
+
+`--output` present → persist; absent → pure preview.
+
+```sh
+modelhike inline-generate --input examples/shop/shop.modelhike --inline-blueprint bp.json --format json
+```
+
+### `explain`
+
+```text
+USAGE: modelhike explain [--input <input>] [--format <format>]
+```
+
+Runs Load → Hydrate and prints the structural `ExplanationResult`: containers, modules (including nested submodules), objects, and the `summary` counts (`containerCount`, `moduleCount`, `entityCount`, `propertyCount`, `methodCount`, `apiCount`). Stops before validation — diagnostics present are parse/link-level only.
+
+### `inspect`
+
+```text
+USAGE: modelhike inspect <entity> [--input <input>] [--format <format>]
+```
+
+`<entity>` is a required positional. Prints `InspectionResult`: the entity detail (properties, methods, annotations, tags, APIs), reverse `references` from the model snapshot, `generatedArtifacts` (`<apiType>: <apiName>` per API), and diagnostics. An unknown entity produces an `Entity '<name>' was not found in the loaded model.` error diagnostic and `entity` is omitted from the JSON.
+
+### `what-depends-on`
+
+```text
+USAGE: modelhike what-depends-on <entity> [--input <input>] [--change <change>] [--new-name <new-name>] [--format <format>]
+```
+
+`<entity>` is a required positional. Walks the **live model** (not just the snapshot) for reverse dependencies: property types including `Ref@`/`Reference@`/`ExtendedReference@` spellings and field-qualified targets, applied constraints, default expressions, method parameter types, and method return types — scoped to the modules of each container, recursing into submodules. `--change rename` (with `--new-name <name>`) or `--change remove` additionally computes per-dependent `breakingChanges` entries with concrete fix hints.
+
+```sh
+modelhike what-depends-on Customer --input shop/ --change rename --new-name Account
+```
+
+### `list-types`
+
+```text
+USAGE: modelhike list-types [--input <input>] [--format <format>]
+```
+
+Lists every declared type sorted by `container|module|name` with its artifact kind (`entity`, `dto`, `apiInput`, …). Human output groups under `[Container]` / `[Module]` headings.
+
+### `fix`
+
+```text
+USAGE: modelhike fix [--input <input>] [--codes <codes>] [--format <format>]
+```
+
+Auto-repairs diagnostics in a single file or stdin model (directory input is rejected with an error diagnostic). `--codes W301,E618` restricts which codes are attempted; omitted means all fixable diagnostics. Currently fixable:
+
+- `W301` — unresolved type names, replaced using the first `didYouMean` suggestion (or a single-option `availableOptions` fallback). Reference spellings are preserved: `Ref@Custmer.id` becomes `Ref@Customer.id`, keeping prefix and field intact.
+- `E618` — missing blank lines, fixed by inserting a blank line before the reported line.
+
+Fixes apply in reverse line order so line numbers stay stable. Output `FixResult`: `fixed`, `applied` actions, `remaining` unfixable diagnostics, and the corrected `model` text. Exits `0` only when every selected diagnostic was fixed.
+
+### `preflight`
+
+```text
+USAGE: modelhike preflight [--input <input>] [--blueprint <blueprint>] [--format <format>]
+```
+
+Readiness gate combining validation with blueprint checks. Seven checks: `syntax_valid`, `types_resolved` (W301), `references_resolved` (W302), `no_duplicates` (W304/W305/W306, warn-only), `modules_resolved` (W303), `blueprints_available`, and `blueprints_assigned` (either validating the `--blueprint` override against available blueprints, or scanning the loaded domain sources — including every `.modelhike` file in directory input — to verify that every container carries a resolvable inline `#blueprint(...)` tag). Exits `0` only when no check fails; `recommendation` is `Ready to generate`, `Ready to generate (with warnings)`, or `Fix failing checks before generation`.
+
+### `list-blueprints`
+
+```text
+USAGE: modelhike list-blueprints [--blueprints <blueprints>] [--format <format>]
+```
+
+Lists blueprint names — the three embedded official blueprints plus any subdirectory of the overlay root (`--blueprints` or `MODELHIKE_BLUEPRINTS`) — deduplicated and sorted alphabetically. Always exits `0` on success.
+
+### `dsl-schema-in-markdown`
+
+```text
+USAGE: modelhike dsl-schema-in-markdown [--format <format>]
+```
+
+Prints the three canonical bundled DSL specifications. Human format concatenates `modelHike.dsl.md`, `codelogic.dsl.md`, and `templatesoup.dsl.md` with banner headings; JSON returns them as the string fields `modelHikeDSL`, `codeLogicDSL`, `templateSoupDSL`. Always exits `0`.
+
+### `devtester`
+
+```text
+USAGE: modelhike devtester [--input <input>] [--blueprint <blueprint>] [--container <container>] [--output <output>] [--blueprints <blueprints>] [--format <format>]
+```
+
+Local end-to-end smoke flow over the engine: `list-blueprints` → `validate` → `explain` → `preflight` → `dry-run` (or `generate` when `--output` is given). `--blueprint` defaults to `api-nestjs-monorepo`; `all` smokes every available blueprint. `--container` defaults to `APIs`. Without `--input`, uses the built-in inline Registry Management model. Unlike other subcommands, `devtester` accepts positional tokens and non-strict `--format` values. Exit `1` when generation produced diagnostics, `2` when the engine run itself failed. See [the devtester internals](wasm-playground-and-devtester.md#devtester).
+
+### `wasm-playground`
+
+```text
+USAGE: modelhike wasm-playground [--port <port>] [--wasm <wasm>] [--input <input>] [--no-open]
+```
+
+Serves the offline WASM browser playground on `127.0.0.1` and opens it in the system browser. `--port` defaults to `4801` (invalid or out-of-range values fall back to `4801`). `--wasm` / `MODELHIKE_WASM` override the embedded binary. `--input` prepends a custom `.modelhike` file to the fixture dropdown. `--no-open` skips the browser launch. This subcommand is intercepted in `main` before the standard dispatch because it needs raw socket and process-spawn effects. Full architecture in [wasm-playground-and-devtester.md](wasm-playground-and-devtester.md).

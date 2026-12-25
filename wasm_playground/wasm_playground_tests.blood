@@ -1,0 +1,100 @@
+namespace modelhike_cli
+
+priv fn wasm_test_router() -> WasmPlaygroundRouter {
+    WasmPlaygroundRouter.new([0u8, 0x61u8, 0x73u8, 0x6du8, 1u8, 0u8, 0u8, 0u8].to_vec())
+}
+
+priv fn wasm_get(path: str) -> HttpRequest {
+    HttpRequest { method: "GET", path: path.clone(), query: "", body: Vec.new<u8>() }
+}
+
+test "wasm router serves index html at root" {
+    let response = wasm_test_router().route(wasm_get("/"))
+    assert response.status == 200
+    assert response.content_type == "text/html; charset=utf-8"
+    assert std.bytes.Bytes.from_vec(response.body.clone()).into_str_lossy().contains("ModelHike Playground")
+}
+
+test "wasm router serves worker js and the wasm binary with correct mime and magic" {
+    let router = wasm_test_router()
+    let js = router.route(wasm_get("/worker.js"))
+    assert js.status == 200
+    assert js.content_type == "application/javascript; charset=utf-8"
+    assert std.bytes.Bytes.from_vec(js.body.clone()).into_str_lossy().contains("pg_run")
+    let wasm = router.route(wasm_get("/modelhike_playground.wasm"))
+    assert wasm.status == 200
+    assert wasm.content_type == "application/wasm"
+    assert wasm.body.len() == 8
+    assert wasm.body[0] == 0u8
+    assert wasm.body[1] == 0x61u8
+    assert wasm.body[2] == 0x73u8
+    assert wasm.body[3] == 0x6du8
+}
+
+test "wasm router serves fixtures and health and 404s unknown paths" {
+    let router = wasm_test_router()
+    let fixtures = router.route(wasm_get("/api/fixtures"))
+    assert fixtures.status == 200
+    let text = std.bytes.Bytes.from_vec(fixtures.body.clone()).into_str_lossy()
+    assert text.contains("\"name\":\"leave\"")
+    assert text.contains("\"name\":\"inventory\"")
+    assert text.contains("\"name\":\"order_payment\"")
+    let health = router.route(wasm_get("/api/health"))
+    assert health.status == 200
+    assert std.bytes.Bytes.from_vec(health.body.clone()).into_str_lossy() == "{\"status\":\"ok\",\"mode\":\"wasm-playground\"}"
+    let missing = router.route(wasm_get("/nope"))
+    assert missing.status == 404
+    let post = router.route(HttpRequest { method: "POST", path: "/", query: "", body: Vec.new<u8>() })
+    assert post.status == 404
+}
+
+test "wasm router puts a custom fixture first" {
+    let router = wasm_test_router().with_custom_fixture("mine.modelhike", "custom-content")
+    let text = std.bytes.Bytes.from_vec(router.route(wasm_get("/api/fixtures")).body.clone()).into_str_lossy()
+    assert text.contains("\"name\":\"mine.modelhike\"")
+    assert text.contains("custom-content")
+}
+
+test "http request parser handles get and post with content length" {
+    let get = http_parse_request(std.bytes.of_str("GET /api/fixtures?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    assert get is .Some(_)
+    if get is .Some(req) {
+        assert req.method == "GET"
+        assert req.path == "/api/fixtures"
+        assert req.query == "x=1"
+        assert req.body.is_empty()
+    }
+    let post = http_parse_request(std.bytes.of_str("POST /api/evaluate HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello"))
+    assert post is .Some(_)
+    if post is .Some(req) {
+        assert req.method == "POST"
+        assert req.body.len() == 5
+    }
+    let incomplete = http_parse_request(std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nabc"))
+    assert incomplete is .None
+    let garbage = http_parse_request(std.bytes.of_str("garbage"))
+    assert garbage is .None
+}
+
+test "http response serializer writes status headers and body" {
+    let bytes = http_serialize_response(HttpResponse.ok_json("{}"), false)
+    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    assert text.contains("HTTP/1.1 200 OK\r\n")
+    assert text.contains("Content-Type: application/json; charset=utf-8\r\n")
+    assert text.contains("Content-Length: 2\r\n")
+    assert text.contains("Connection: close\r\n")
+    assert text.contains("Cache-Control: no-store\r\n")
+    assert text.ends_with("\r\n\r\n{}")
+    let nf = http_serialize_response(HttpResponse.not_found(), false)
+    assert std.bytes.Bytes.from_vec(move nf).into_str_lossy().contains("404 Not Found")
+}
+
+test "http response serializer omits body bytes for HEAD while keeping Content-Length" {
+    let bytes = http_serialize_response(HttpResponse.ok_html("<html>hello</html>"), true)
+    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    assert text.contains("Content-Length: 18\r\n")
+    assert text.ends_with("\r\n\r\n")
+    assert !text.contains("hello")
+    let full = http_serialize_response(HttpResponse.ok_html("<html>hello</html>"), false)
+    assert std.bytes.Bytes.from_vec(move full).into_str_lossy().ends_with("\r\n\r\n<html>hello</html>")
+}

@@ -1,0 +1,12 @@
+namespace modelhike_cli.devtester
+
+// Standalone entry for `blood run modelhike_cli.devtester_main`-style local
+// runs. Blood only wires full runtime support (process args, stdio) into
+// entry functions named `main`, so the runnable entry lives in this nested
+// namespace as `modelhike_cli.devtester.main` while the testable driver is
+// `modelhike_cli.clidev_run` (also used by the `modelhike devtester`
+// subcommand).
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    modelhike_cli.clidev_run(std.os.args())
+}

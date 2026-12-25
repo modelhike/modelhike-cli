@@ -1,0 +1,60 @@
+namespace modelhike_cli
+
+// Routes for the WASM browser playground. Pure request->response mapping so
+// unit tests exercise every route without a live socket.
+
+pub struct WasmPlaygroundRouter {
+    pub wasm_bytes: Vec<u8>,
+    pub custom_fixture_name: Option<str>,
+    pub custom_fixture_content: Option<str>,
+}
+
+pub fn WasmPlaygroundRouter.new(move wasm_bytes: Vec<u8>) -> WasmPlaygroundRouter {
+    WasmPlaygroundRouter { wasm_bytes, custom_fixture_name: .None, custom_fixture_content: .None }
+}
+
+pub fn WasmPlaygroundRouter.with_custom_fixture(move r: WasmPlaygroundRouter, name: str, content: str) -> WasmPlaygroundRouter {
+    r.custom_fixture_name = .Some(name.clone())
+    r.custom_fixture_content = .Some(content.clone())
+    r
+}
+
+priv fn wasm_json_escape(s: str) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("\"")
+    let escaped = std.text.replace(std.text.replace(std.text.replace(std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n"), "\r", "\\r"), "\t", "\\t")
+    out.push_str(escaped)
+    out.push_str("\"")
+    out.finish()
+}
+
+pub fn WasmPlaygroundRouter.fixtures_json(r: WasmPlaygroundRouter) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("[")
+    let first = true
+    if r.custom_fixture_name is .Some(name) {
+        if r.custom_fixture_content is .Some(content) {
+            out.push_str("{\"name\":${wasm_json_escape(name)},\"content\":${wasm_json_escape(content)}}")
+            first = false
+        }
+    }
+    for pair in wasm_web_fixtures() {
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("{\"name\":${wasm_json_escape(pair.0)},\"content\":${wasm_json_escape(pair.1)}}")
+    }
+    out.push_str("]")
+    out.finish()
+}
+
+pub fn WasmPlaygroundRouter.route(r: WasmPlaygroundRouter, req: HttpRequest) -> HttpResponse {
+    if req.method != "GET" && req.method != "HEAD" { return HttpResponse.not_found() }
+    if req.path == "/" { return HttpResponse.ok_html(wasm_web_index_html()) }
+    if req.path == "/worker.js" { return HttpResponse.ok_js(wasm_web_worker_js()) }
+    if req.path == "/modelhike_playground.wasm" {
+        return HttpResponse.ok_bytes("application/wasm", r.wasm_bytes.clone())
+    }
+    if req.path == "/api/fixtures" { return HttpResponse.ok_json(r.fixtures_json()) }
+    if req.path == "/api/health" { return HttpResponse.ok_json("{\"status\":\"ok\",\"mode\":\"wasm-playground\"}") }
+    HttpResponse.not_found()
+}
