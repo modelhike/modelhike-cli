@@ -1,359 +1,51 @@
 namespace modelhike_cli
 
 priv fn cli_write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let out = s.clone()
-    out.push("\n")
-    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.write_out("$s\n")?
 }
 
-priv fn cli_write_stderr(s: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(s)
+@derive(std.Json)
+priv struct CliErrorMessage {
+    message: str,
 }
 
-priv fn cli_usage_stderr(command: str) needs { std.sys.Stdio } {
-    if command.is_empty() {
-        cli_write_stderr("Usage: modelhike <subcommand>\n  See 'modelhike --help' for more information.")
-    } else {
-        cli_write_stderr("${cli_usage_line(command)}\n  See 'modelhike ${command} --help' for more information.")
+@derive(std.Json)
+priv struct CliErrorEnvelope {
+    error: CliErrorMessage,
+}
+
+priv fn cli_error_json(message: str) -> str {
+    std.json.encode_pretty(CliErrorEnvelope { error: CliErrorMessage { message: message.clone() } })
+}
+
+priv enum CliInput {
+    Resolved(ModelInput),
+    Failed(str),
+}
+
+priv fn cli_read_stdin_input() -> CliInput needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Stdio.read_all_bytes(64u64 * 1024u64 * 1024u64)?
+    let text = try { bytes.into_str()? } catch {
+        std.Malformed { .. } => return .Failed("invalidUTF8"),
     }
-}
-
-/// One parsed `--flag value` (or `--flag=value`) occurrence.
-priv struct CliOptVal {
-    pub flag: str
-    pub value: str
-}
-
-/// Result of the ArgumentParser-style token scan for one subcommand.
-priv struct CliParsed {
-    pub opts: Vec<CliOptVal>
-    pub positionals: Vec<str>
-    /// "", or one of: missing-value, invalid-format, unknown-option,
-    /// missing-required, missing-positional, unexpected-positional
-    pub error_kind: str
-    pub error_flag: str
-    pub error_value: str
-}
-
-priv fn cli_parsed_new() -> CliParsed {
-    CliParsed { opts: Vec.new<CliOptVal>(), positionals: Vec.new<str>(), error_kind: "", error_flag: "", error_value: "" }
-}
-
-/// Boolean flags (no value) recognized across subcommands.
-priv fn cli_is_bool_flag(flag: str) -> bool {
-    flag == "--help" || flag == "-h" || flag == "--no-open"
-}
-
-/// `true` when a token can serve as an option value: anything except a
-/// `-`-prefixed token, with the sole exception of exactly `-` (stdin).
-priv fn cli_is_value_token(tok: str) -> bool {
-    !tok.starts_with("-") || tok == "-"
-}
-
-priv fn cli_split_once(tok: str, at: u64) -> str {
-    let out = std.text.Builder.new()
-    out.push_str_range(tok, at, tok.len() - at)
-    out.finish()
-}
-
-priv fn cli_index_of_char(s: str, ch: str) -> Option<u64> {
-    let bytes = std.bytes.of_str(s)
-    let needle = std.bytes.of_str(ch)
-    for i in 0..s.len() {
-        if bytes[i] == needle[0] { return .Some(i) }
-    }
-    .None
-}
-
-priv fn cli_token_head(tok: str) -> str {
-    if cli_index_of_char(tok, "=") is .Some(idx) {
-        let out = std.text.Builder.new()
-        out.push_str_range(tok, 0, idx)
-        return out.finish()
-    }
-    tok.clone()
-}
-
-priv fn cli_strict_format(cmd: str) -> bool {
-    cmd != "devtester" && cmd != "wasm-playground"
-}
-
-/// Scans tokens the way the CLI argument parser does: `--flag value` and
-/// `--flag=value` forms, no `--`-prefixed token consumed as a value, empty
-/// values treated as missing. Error precedence is fixed: value errors
-/// (missing/invalid value) first, then missing required arguments, then
-/// unknown options, then unexpected positionals.
-priv fn cli_parse_args(cmd: str, args: Vec<str>) -> CliParsed {
-    let parsed = cli_parsed_new()
-    let known = cli_known_flags(cmd)
-    let unknown_option = ""
-    let i: u64 = 1
-    while i < args.len() {
-        let tok = args[i]
-        if tok == "--help" || tok == "-h" { i += 1; continue }
-        if tok.starts_with("--") && tok.len() > 2 {
-            let head = cli_token_head(tok)
-            let has_eq = cli_index_of_char(tok, "=") is .Some(_)
-            if !known.contains(head) {
-                if unknown_option.is_empty() { unknown_option = head.clone() }
-                i += 1
-                continue
-            }
-            if cli_is_bool_flag(head) {
-                i += 1
-                continue
-            }
-            if has_eq && cli_index_of_char(tok, "=") is .Some(eq) {
-                let value = cli_split_once(tok, eq + 1)
-                if value.is_empty() {
-                    parsed.error_kind = "missing-value"
-                    parsed.error_flag = head.clone()
-                    return parsed
-                }
-                if head == "--format" && cli_strict_format(cmd) && value != "human" && value != "json" {
-                    parsed.error_kind = "invalid-format"
-                    parsed.error_flag = head.clone()
-                    parsed.error_value = value.clone()
-                    return parsed
-                }
-                parsed.opts.push(CliOptVal { flag: head.clone(), value })
-                i += 1
-                continue
-            }
-            if i + 1 < args.len() && cli_is_value_token(args[i + 1]) {
-                let value = args[i + 1].clone()
-                if head == "--format" && cli_strict_format(cmd) && value != "human" && value != "json" {
-                    parsed.error_kind = "invalid-format"
-                    parsed.error_flag = head.clone()
-                    parsed.error_value = value.clone()
-                    return parsed
-                }
-                parsed.opts.push(CliOptVal { flag: head.clone(), value })
-                i += 2
-                continue
-            }
-            parsed.error_kind = "missing-value"
-            parsed.error_flag = head.clone()
-            return parsed
-        }
-        if tok.starts_with("-") && tok.len() > 1 && tok != "-" {
-            if unknown_option.is_empty() { unknown_option = tok.clone() }
-            i += 1
-            continue
-        }
-        parsed.positionals.push(tok.clone())
-        i += 1
-    }
-    for flag in cli_required_flags(cmd) {
-        if !cli_parsed_has(parsed, flag) {
-            parsed.error_kind = "missing-required"
-            parsed.error_flag = flag.clone()
-            return parsed
-        }
-    }
-    if cli_has_positional(cmd) && parsed.positionals.is_empty() {
-        parsed.error_kind = "missing-positional"
-        return parsed
-    }
-    if !unknown_option.is_empty() {
-        parsed.error_kind = "unknown-option"
-        parsed.error_flag = unknown_option.clone()
-        return parsed
-    }
-    if cli_has_positional(cmd) {
-        if parsed.positionals.len() > 1 {
-            parsed.error_kind = "unexpected-positional"
-            parsed.error_value = parsed.positionals[1].clone()
-            return parsed
-        }
-    } else if !parsed.positionals.is_empty() && cmd != "devtester" {
-        parsed.error_kind = "unexpected-positional"
-        parsed.error_value = parsed.positionals[0].clone()
-        return parsed
-    }
-    parsed
-}
-
-priv fn cli_required_flags(cmd: str) -> Vec<str> {
-    let out = Vec.new<str>()
-    if cmd == "inline-generate" {
-        out.push("--input")
-        out.push("--inline-blueprint")
-    }
-    out
-}
-
-priv fn cli_has_positional(cmd: str) -> bool {
-    cmd == "inspect" || cmd == "what-depends-on"
-}
-
-priv fn cli_parsed_has(parsed: CliParsed, flag: str) -> bool {
-    for opt in parsed.opts {
-        if opt.flag == flag { return true }
-    }
-    false
-}
-
-/// Last occurrence wins for scalar options.
-priv fn pa_option(parsed: CliParsed, flag: str) -> Option<str> {
-    let found = Option<str>.None
-    for opt in parsed.opts {
-        if opt.flag == flag { found = .Some(opt.value.clone()) }
-    }
-    found
-}
-
-priv fn pa_multi(parsed: CliParsed, flag: str) -> Vec<str> {
-    let out = Vec.new<str>()
-    for opt in parsed.opts {
-        if opt.flag == flag { out.push(opt.value.clone()) }
-    }
-    out
-}
-
-priv fn pa_positional(parsed: CliParsed, index: u64) -> str {
-    if parsed.positionals.len() > index { return parsed.positionals[index].clone() }
-    ""
-}
-
-priv fn pa_format(parsed: CliParsed) -> str {
-    pa_option(parsed, "--format") ?? "human"
-}
-
-priv fn cli_flag_placeholder(flag: str) -> str {
-    if !flag.starts_with("--") { return flag.clone() }
-    cli_split_once(flag, 2)
-}
-
-/// Single-line help text for one option, used in `Help:` error lines.
-priv fn cli_flag_help_text(cmd: str, flag: str) -> str {
-    if flag == "--format" {
-        if cmd == "dsl-schema-in-markdown" { return "Output format: human concatenates all docs with headings; json returns three string fields." }
-        return "Output format."
-    }
-    if flag == "--input" {
-        if cmd == "inline-generate" { return "Model input as a file path or inline .modelhike DSL string." }
-        if cmd == "devtester" { return "Model input file path or '-' for stdin. Defaults to the built-in inline Registry Management model." }
-        if cmd == "wasm-playground" { return "Optional .modelhike file added to the fixture dropdown first." }
-        return "Model input: file path, directory, or '-' for stdin."
-    }
-    if flag == "--blueprints" { return "Blueprints directory path." }
-    if flag == "--blueprint" {
-        if cmd == "preflight" { return "Optional blueprint name to check against." }
-        return "Optional blueprint name to override any '#blueprint(name)' tag in the model."
-    }
-    if flag == "--container" {
-        if cmd == "inline-generate" { return "Target one or more containers for generation. Repeat as needed." }
-        if cmd == "devtester" { return "Target container for generation. (default: APIs)" }
-        return "Target one or more containers for generation (including composite / container-group containers). Repeat as needed."
-    }
-    if flag == "--system-view" { return "Target one or more system views for generation. Repeat as needed." }
-    if flag == "--output" {
-        if cmd == "inline-generate" { return "Optional output directory. When omitted, returns a preview without persisting." }
-        if cmd == "devtester" { return "Persist generated files here instead of a dry-run preview." }
-        return "Optional output directory. Defaults to '<basePath>/modelhike-output'."
-    }
-    if flag == "--codes" { return "Comma-separated diagnostic codes to fix (e.g., W301,W307). If omitted, all fixable diagnostics are attempted." }
-    if flag == "--change" { return "Change kind to compute breaking changes: 'rename' or 'remove'. Optional." }
-    if flag == "--new-name" { return "New name for the entity (used with --change rename)." }
-    if flag == "--inline-blueprint" { return "Inline blueprint as a file path or raw JSON string." }
-    if flag == "--port" { return "Port to bind on 127.0.0.1. (default: 4801)" }
-    if flag == "--wasm" { return "Optional path to a modelhike_playground.wasm build. Overrides the embedded copy (the MODELHIKE_WASM environment variable works too)." }
-    ""
-}
-
-/// Emits the exact four-line usage error on stderr.
-priv fn cli_usage_error(cmd: str, parsed: CliParsed) needs { std.sys.Stdio } {
-    let kind = parsed.error_kind
-    if kind == "missing-value" {
-        let ph = cli_flag_placeholder(parsed.error_flag)
-        cli_write_stderr("Error: Missing value for '${parsed.error_flag} <${ph}>'")
-        cli_write_stderr("Help:  ${parsed.error_flag} <${ph}>  ${cli_flag_help_text(cmd, parsed.error_flag)}")
-    } else if kind == "invalid-format" {
-        let ph = cli_flag_placeholder(parsed.error_flag)
-        cli_write_stderr("Error: The value '${parsed.error_value}' is invalid for '${parsed.error_flag} <${ph}>'")
-        cli_write_stderr("Help:  ${parsed.error_flag} <${ph}>  ${cli_flag_help_text(cmd, parsed.error_flag)}")
-    } else if kind == "missing-required" {
-        let ph = cli_flag_placeholder(parsed.error_flag)
-        cli_write_stderr("Error: Missing expected argument '${parsed.error_flag} <${ph}>'")
-        cli_write_stderr("Help:  ${parsed.error_flag} <${ph}>  ${cli_flag_help_text(cmd, parsed.error_flag)}")
-    } else if kind == "missing-positional" {
-        cli_write_stderr("Error: Missing expected argument '<entity>'")
-        cli_write_stderr("Help:  <entity>  Entity name to inspect.")
-    } else if kind == "unexpected-positional" {
-        cli_write_stderr("Error: Unexpected argument '${parsed.error_value}'")
-    } else if kind == "unknown-option" {
-        let known = cli_known_flags(cmd)
-        let matches = modelhike.Suggestions.closest_matches(parsed.error_flag, known, 2)
-        if matches.len() > 0 {
-            cli_write_stderr("Error: Unknown option '${parsed.error_flag}'. Did you mean '${matches[0]}'?")
-        } else {
-            cli_write_stderr("Error: Unknown option '${parsed.error_flag}'")
-        }
-    }
-    cli_usage_stderr(cmd)
-}
-
-/// Outcome of resolving `--input` into a `ModelInput`: either the input or
-/// the exact enum-style error message (`notFound("x")`, `invalidUTF8`,
-/// `fileNotFound("x")`).
-priv struct CliInputResolution {
-    pub input: Option<ModelInput>
-    pub error_message: str
-}
-
-priv fn cli_resolution_ok(move input: ModelInput) -> CliInputResolution {
-    CliInputResolution { input: .Some(move input), error_message: "" }
-}
-
-priv fn cli_resolution_err(move message: str) -> CliInputResolution {
-    CliInputResolution { input: .None, error_message: message }
-}
-
-priv fn cli_unwrap_input(move res: CliInputResolution) -> ModelInput {
-    match move res.input {
-        .Some(input) => move input,
-        .None => ModelInput.Content(""),
-    }
-}
-
-/// The error envelope every command prints on stdout when input resolution
-/// throws: always JSON, regardless of `--format`.
-priv fn cli_error_json(move message: str) -> str {
-    modelhike.JsonValue.object([
-        modelhike.JsonField.new("error", .Object([
-            modelhike.JsonField.new("message", .Str(message)),
-        ])),
-    ]).encode_pretty()
-}
-
-priv fn cli_read_stdin_input() -> CliInputResolution needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let bytes = std.bytes.Bytes.new()
-    while true {
-        let n = std.sys.Stdio.read_in(mut bytes)?
-        if n == 0 { break }
-    }
-    match (try bytes.to_str()) {
-        .Ok(text) => cli_resolution_ok(ModelInput.Content(text)),
-        .Err(_) => cli_resolution_err("invalidUTF8"),
-    }
+    .Resolved(ModelInput.Content(text))
 }
 
 /// Input resolution contract: missing/empty `--input` means the current
 /// directory, `-` is stdin (invalid UTF-8 is an error), and nonexistent paths
 /// produce `notFound` with the path exactly as given.
-priv fn cli_resolve_model_input(parsed: CliParsed) -> CliInputResolution needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if pa_option(parsed, "--input") is .Some(path) {
-        if path.is_empty() { return cli_resolution_ok(ModelInput.Directory(".")) }
+priv fn cli_resolve_model_input(input_path: Option<str>) -> CliInput needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if input_path is .Some(path) {
+        if path.is_empty() { return .Resolved(ModelInput.Directory(".")) }
         if path == "-" { return cli_read_stdin_input()? }
         if std.sys.Fs.exists(path)? {
             let stat = std.sys.Fs.stat(path)?
-            if stat.kind == std.sys.FileKind.Dir { return cli_resolution_ok(ModelInput.Directory(path.clone())) }
-            return cli_resolution_ok(ModelInput.File(path.clone()))
+            if stat.kind == std.sys.FileKind.Dir { return .Resolved(ModelInput.Directory(path.clone())) }
+            return .Resolved(ModelInput.File(path.clone()))
         }
-        return cli_resolution_err("notFound(\"${path}\")")
+        return .Failed("notFound(\"${path}\")")
     }
-    cli_resolution_ok(ModelInput.Directory("."))
+    .Resolved(ModelInput.Directory("."))
 }
 
 priv fn cli_looks_like_inline_model(value: str) -> bool {
@@ -364,103 +56,22 @@ priv fn cli_looks_like_inline_model(value: str) -> bool {
 /// Inline model-input contract: inline content is detected by shape only —
 /// anything else must be an existing file, otherwise `fileNotFound`. There is
 /// no `-` stdin special case here.
-priv fn cli_resolve_inline_model_input(parsed: CliParsed) -> CliInputResolution needs { std.sys.Fs } fails { std.sys.IoError } {
-    let value = pa_option(parsed, "--input") ?? ""
-    if cli_looks_like_inline_model(value) { return cli_resolution_ok(ModelInput.Content(value.clone())) }
-    if std.sys.Fs.exists(value)? { return cli_resolution_ok(ModelInput.File(value.clone())) }
-    cli_resolution_err("fileNotFound(\"${value}\")")
+priv fn cli_resolve_inline_model_input(value: str) -> CliInput needs { std.sys.Fs } fails { std.sys.IoError } {
+    if cli_looks_like_inline_model(value) { return .Resolved(ModelInput.Content(value.clone())) }
+    if std.sys.Fs.exists(value)? { return .Resolved(ModelInput.File(value.clone())) }
+    .Failed("fileNotFound(\"${value}\")")
 }
 
 /// Inline blueprint-input contract: a leading `{` means raw JSON; anything
 /// else must be an existing file.
-priv fn cli_resolve_inline_blueprint(parsed: CliParsed) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let value = pa_option(parsed, "--inline-blueprint") ?? ""
-    if std.text.trim(value).starts_with("{") { return value.clone() }
-    if std.sys.Fs.exists(value)? { return std.sys.Fs.read_text(value)? }
-    ""
-}
-
-priv fn cli_inline_blueprint_missing(parsed: CliParsed) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let value = pa_option(parsed, "--inline-blueprint") ?? ""
-    if std.text.trim(value).starts_with("{") { return .None }
-    if std.sys.Fs.exists(value)? { return .None }
-    .Some(value.clone())
-}
-
-priv fn cli_format_option(args: Vec<str>) -> str {
-    for i in 0..args.len() {
-        if args[i] == "--format" && i + 1 < args.len() { return args[i + 1].clone() }
-    }
-    "human"
-}
-
-priv fn cli_option(args: Vec<str>, flag: str) -> Option<str> {
-    for i in 0..args.len() {
-        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
-    }
+priv fn cli_resolve_inline_blueprint(value: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.text.trim(value).starts_with("{") { return .Some(value.clone()) }
+    if std.sys.Fs.exists(value)? { return .Some(std.sys.Fs.read_text(value)?) }
     .None
 }
 
-priv fn cli_blueprints_option(args: Vec<str>) -> Option<str> {
-    cli_option(args, "--blueprints")
-}
-
-priv fn cli_run_wasm_playground(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
-    let port: u16 = 4801
-    if cli_option(args, "--port") is .Some(value) {
-        let parsed = std.text.parse_u64(value) ?? 4801
-        port = if parsed > 65535 { 4801u16 } else { parsed.to_u16() }
-    }
-    let wasm_bytes = if cli_option(args, "--wasm") is .Some(path) {
-        let read = try { Option<Vec<u8>>.Some(std.sys.Fs.read_os(std.path.OsPath.from_str(path))?) } catch {
-            std.sys.IoError { .. } => Option<Vec<u8>>.None,
-        }
-        if read is .Some(bytes) {
-            bytes
-        } else {
-            cli_write_stderr("Error: cannot read wasm file at '${path}'")
-            return ToolExitCode.UsageError.as_u8()
-        }
-    } else {
-        wasm_playground_wasm_bytes()
-    }
-    if wasm_bytes.len() < 8 {
-        cli_write_stderr("Error: no usable modelhike_playground.wasm — rebuild with: blood build modelhike.wasm_main --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm")
-        return ToolExitCode.Errors.as_u8()
-    }
-    let router = WasmPlaygroundRouter.new(move wasm_bytes)
-    if cli_option(args, "--input") is .Some(path) {
-        let content = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None,
-        }
-        if content is .Some(text) {
-            router = router.with_custom_fixture(path, text)
-        } else {
-            cli_write_stderr("Error: cannot read input file '${path}'")
-            return ToolExitCode.UsageError.as_u8()
-        }
-    }
-    let server = WasmPlaygroundServer { router: move router, port }
-    server.serve(!args.contains("--no-open"))
-}
-
-priv fn cli_diagnostics_exit(diagnostics: Vec<modelhike.Diagnostic>) -> u8 {
+priv fn cli_diagnostics_exit(diagnostics: [modelhike.Diagnostic]) -> u8 {
     let counts = DiagnosticCounts.of(diagnostics)
-    if counts.errors > 0 { return ToolExitCode.Errors.as_u8() }
-    if counts.warnings > 0 { return ToolExitCode.Warnings.as_u8() }
-    ToolExitCode.Success.as_u8()
-}
-
-priv fn cli_run_validate(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
-    }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.validate(cli_unwrap_input(move res))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
-    let counts = DiagnosticCounts.of(result.diagnostics)
     if counts.errors > 0 { return ToolExitCode.Errors.as_u8() }
     if counts.warnings > 0 { return ToolExitCode.Warnings.as_u8() }
     ToolExitCode.Success.as_u8()
@@ -470,84 +81,111 @@ priv fn cli_inspection_exit(result: InspectionResult) -> u8 {
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_write_json_or_human(parsed: CliParsed, json: modelhike.JsonValue, human: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if pa_format(parsed) == "json" { cli_write_line(json.encode_pretty())? } else { cli_write_line(human)? }
+priv fn cli_write_json_or_human<T: std.Json>(format: OutputFormat, result: T, human: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if format == OutputFormat.Json { cli_write_line(std.json.encode_pretty(result))? } else { cli_write_line(human)? }
 }
 
-priv fn cli_run_explain(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_validate(input_path: Option<str>, format: OutputFormat, blueprints: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.explain(cli_unwrap_input(move res))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(blueprints)
+    let result = engine.validate(input)?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_run_inspect(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_explain(input_path: Option<str>, format: OutputFormat) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.inspect(cli_unwrap_input(move res), pa_positional(parsed, 0))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(.None)
+    let result = engine.explain(input)?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_run_what_depends_on(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_inspect(input_path: Option<str>, format: OutputFormat, entity_name: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.what_depends_on(cli_unwrap_input(move res), pa_positional(parsed, 0), pa_option(parsed, "--change"), pa_option(parsed, "--new-name"))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(.None)
+    let result = engine.inspect(input, entity_name)?
+    cli_write_json_or_human(format, result, result.format_human())?
+    cli_inspection_exit(result)
+}
+
+priv fn cli_run_what_depends_on(input_path: Option<str>, format: OutputFormat, entity_name: str, change: Option<str>, new_name: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
+    }
+    let engine = ModelHikeEngine.new(.None)
+    let result = engine.what_depends_on(input, entity_name, change, new_name)?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_run_list_types(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_list_types(input_path: Option<str>, format: OutputFormat) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.list_types(cli_unwrap_input(move res))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(.None)
+    let result = engine.list_types(input)?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_run_fix(parsed: CliParsed) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_fix(input_path: Option<str>, format: OutputFormat, codes: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let codes = Vec.new<str>()
-    if pa_option(parsed, "--codes") is .Some(csv) {
-        for code in std.text.split(csv, ",") { codes.push(std.text.trim(code)) }
+    let engine = ModelHikeEngine.new(.None)
+    let code_list: Vec<str> = if codes is .Some(csv) {
+        [std.text.trim(code) for code in std.text.split(csv, ",")]
+    } else {
+        Vec.new<str>()
     }
-    let result = engine.fix(cli_unwrap_input(move res), codes)?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let result = engine.fix(input, code_list)?
+    cli_write_json_or_human(format, result, result.format_human())?
     if result.fixed { return ToolExitCode.Success.as_u8() }
     ToolExitCode.Warnings.as_u8()
 }
 
-priv fn cli_run_preflight(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.ParseFailure.as_u8()
+priv fn cli_run_preflight(input_path: Option<str>, format: OutputFormat, blueprint: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.ParseFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let result = engine.preflight(cli_unwrap_input(move res), pa_option(parsed, "--blueprint"))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(.None)
+    let result = engine.preflight(input, blueprint)?
+    cli_write_json_or_human(format, result, result.format_human())?
     if result.ready { ToolExitCode.Success.as_u8() } else { ToolExitCode.Warnings.as_u8() }
 }
 
@@ -557,282 +195,101 @@ priv fn cli_generation_exit(result: GenerationResult) -> u8 {
     cli_diagnostics_exit(result.diagnostics)
 }
 
-priv fn cli_run_generate(parsed: CliParsed, persist: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.GenerationFailure.as_u8()
+priv fn cli_run_generate(input_path: Option<str>, format: OutputFormat, blueprint: Option<str>, containers: Vec<str>, system_views: Vec<str>, output: Option<str>, blueprints: Option<str>, persist: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_model_input(input_path)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.GenerationFailure.as_u8()
+        },
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
+    let engine = ModelHikeEngine.new(blueprints)
     let result = if persist {
-        engine.generate(cli_unwrap_input(move res), pa_option(parsed, "--blueprint"), pa_multi(parsed, "--container"), pa_multi(parsed, "--system-view"), pa_option(parsed, "--output"))?
+        engine.generate(input, blueprint, containers, system_views, output)?
     } else {
-        engine.dry_run(cli_unwrap_input(move res), pa_option(parsed, "--blueprint"), pa_multi(parsed, "--container"), pa_multi(parsed, "--system-view"))?
+        engine.dry_run(input, blueprint, containers, system_views)?
     }
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_generation_exit(result)
 }
 
-priv fn cli_run_inline_generate(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let res = cli_resolve_inline_model_input(parsed)?
-    if res.error_message != "" {
-        cli_write_line(cli_error_json(res.error_message))?
-        return ToolExitCode.GenerationFailure.as_u8()
+priv fn cli_run_inline_generate(input_value: str, inline_blueprint_value: str, format: OutputFormat, containers: Vec<str>, output: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = match cli_resolve_inline_model_input(input_value)? {
+        .Resolved(value) => value,
+        .Failed(message) => {
+            cli_write_line(cli_error_json(message))?
+            return ToolExitCode.GenerationFailure.as_u8()
+        },
     }
-    if cli_inline_blueprint_missing(parsed)? is .Some(missing) {
-        cli_write_line(cli_error_json("fileNotFound(\"${missing}\")"))?
-        return ToolExitCode.GenerationFailure.as_u8()
+    let inline_json = match cli_resolve_inline_blueprint(inline_blueprint_value)? {
+        .Some(json) => json,
+        .None => {
+            cli_write_line(cli_error_json("fileNotFound(\"${inline_blueprint_value}\")"))?
+            return ToolExitCode.GenerationFailure.as_u8()
+        },
     }
-    let inline_json = cli_resolve_inline_blueprint(parsed)?
     if modelhike.InlineBlueprintSnapshot.from_json(inline_json) is .None {
         cli_write_line(cli_error_json("DecodingError.dataCorrupted: Data was corrupted. Debug description: The given data was not valid JSON."))?
         return ToolExitCode.GenerationFailure.as_u8()
     }
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
-    let persist = pa_option(parsed, "--output") is .Some(_)
-    let result = engine.generate_inline(cli_unwrap_input(move res), inline_json, pa_multi(parsed, "--container"), persist, pa_option(parsed, "--output"))?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    let engine = ModelHikeEngine.new(.None)
+    let persist = output is .Some(_)
+    let result = engine.generate_inline(input, inline_json, containers, persist, output)?
+    cli_write_json_or_human(format, result, result.format_human())?
     cli_generation_exit(result)
 }
 
-priv fn cli_run_list_blueprints(parsed: CliParsed) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let engine = ModelHikeEngine.new(pa_option(parsed, "--blueprints"))
+priv fn cli_run_list_blueprints(format: OutputFormat, blueprints: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let engine = ModelHikeEngine.new(blueprints)
     let result = engine.list_blueprints()?
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    cli_write_json_or_human(format, result, result.format_human())?
     ToolExitCode.Success.as_u8()
 }
 
-priv fn cli_run_dsl_schema(parsed: CliParsed) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn cli_run_dsl_schema(format: OutputFormat) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let engine = ModelHikeEngine.new(.None)
     let result = engine.dsl_schema_markdown()
-    cli_write_json_or_human(parsed, result.to_json_wire(), result.format_human())?
+    cli_write_json_or_human(format, result, result.format_human())?
     ToolExitCode.Success.as_u8()
 }
 
-priv fn cli_root_help() -> str {
-    "OVERVIEW: Smart CLI for validating, explaining, inspecting, and generating from
-.modelhike models.
-
-USAGE: modelhike <subcommand>
-
-OPTIONS:
-  -h, --help              Show help information.
-
-SUBCOMMANDS:
-  validate                Validate model content and return structured
-                          diagnostics.
-  generate                Generate code from a validated model and persist it
-                          to disk.
-  inline-generate         Generate code from an inline model and inline
-                          blueprint JSON.
-  dry-run                 Preview generated files without persisting them.
-  explain                 Explain the structure of a model in a structured form.
-  inspect                 Show detailed information for a specific entity.
-  what-depends-on         Show reverse dependencies for an entity.
-  list-types              List all type names declared in the model, organized
-                          by module and container.
-  fix                     Auto-repair model diagnostics and return corrected
-                          model content.
-  preflight               Pre-generation readiness check combining validate +
-                          blueprint checks.
-  list-blueprints         List all available code-generation blueprints.
-  dsl-schema-in-markdown  Print the canonical ModelHike DSL documentation as
-                          markdown (three bundled spec files).
-  devtester               Run a local end-to-end engine smoke flow (validate,
-                          explain, preflight, dry-run or generate).
-  wasm-playground         Serve the offline WASM browser playground on
-                          localhost and open it in a browser.
-
-  See 'modelhike help <subcommand>' for detailed help."
-}
-
-priv fn cli_generate_help() -> str {
-    "OVERVIEW: Generate code from a validated model and persist it to disk.
-
-USAGE: modelhike generate [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--output <output>] [--format <format>] [--blueprints <blueprints>]
-
-OPTIONS:
-  --input <input>         Model input: file path, directory, or '-' for stdin.
-  --blueprint <blueprint> Optional blueprint name to override any
-                          '#blueprint(name)' tag in the model.
-  --container <container> Target one or more containers for generation
-                          (including composite / container-group containers).
-                          Repeat as needed.
-  --system-view <system-view>
-                          Target one or more system views for generation.
-                          Repeat as needed.
-  --output <output>       Optional output directory. Defaults to
-                          '<basePath>/modelhike-output'.
-  --format <format>       Output format. (default: human)
-  --blueprints <blueprints>
-                          Blueprints directory path.
-  -h, --help              Show help information.
-"
-}
-
-
-priv fn cli_validate_help() -> str {
-    "OVERVIEW: Validate model content and return structured diagnostics.\n\nUSAGE: modelhike validate [--input <input>] [--format <format>] [--blueprints <blueprints>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --format <format>       Output format. (default: human)\n  --blueprints <blueprints>\n                          Blueprints directory path.\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_dry_run_help() -> str {
-    "OVERVIEW: Preview generated files without persisting them.\n\nUSAGE: modelhike dry-run [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--format <format>] [--blueprints <blueprints>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --blueprint <blueprint> Optional blueprint name to override any\n                          '#blueprint(name)' tag in the model.\n  --container <container> Target one or more containers for generation\n                          (including composite / container-group containers).\n                          Repeat as needed.\n  --system-view <system-view>\n                          Target one or more system views for generation.\n                          Repeat as needed.\n  --format <format>       Output format. (default: human)\n  --blueprints <blueprints>\n                          Blueprints directory path.\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_inline_generate_help() -> str {
-    "OVERVIEW: Generate code from an inline model and inline blueprint JSON.\n\nUSAGE: modelhike inline-generate --input <input> --inline-blueprint <inline-blueprint> [--container <container> ...] [--output <output>] [--format <format>]\n\nOPTIONS:\n  --input <input>         Model input as a file path or inline .modelhike DSL\n                          string.\n  --inline-blueprint <inline-blueprint>\n                          Inline blueprint as a file path or raw JSON string.\n  --container <container> Target one or more containers for generation. Repeat\n                          as needed.\n  --output <output>       Optional output directory. When omitted, returns a\n                          preview without persisting.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_explain_help() -> str {
-    "OVERVIEW: Explain the structure of a model in a structured form.\n\nUSAGE: modelhike explain [--input <input>] [--format <format>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_inspect_help() -> str {
-    "OVERVIEW: Show detailed information for a specific entity.\n\nUSAGE: modelhike inspect <entity> [--input <input>] [--format <format>]\n\nARGUMENTS:\n  <entity>                Entity name to inspect.\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_what_depends_on_help() -> str {
-    "OVERVIEW: Show reverse dependencies for an entity.\n\nUSAGE: modelhike what-depends-on <entity> [--input <input>] [--change <change>] [--new-name <new-name>] [--format <format>]\n\nARGUMENTS:\n  <entity>                Entity name to inspect.\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --change <change>       Change kind to compute breaking changes: 'rename' or\n                          'remove'. Optional.\n  --new-name <new-name>   New name for the entity (used with --change rename).\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_list_types_help() -> str {
-    "OVERVIEW: List all type names declared in the model, organized by module and\ncontainer.\n\nUSAGE: modelhike list-types [--input <input>] [--format <format>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_fix_help() -> str {
-    "OVERVIEW: Auto-repair model diagnostics and return corrected model content.\n\nUSAGE: modelhike fix [--input <input>] [--codes <codes>] [--format <format>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --codes <codes>         Comma-separated diagnostic codes to fix (e.g.,\n                          W301,W307). If omitted, all fixable diagnostics are\n                          attempted.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_preflight_help() -> str {
-    "OVERVIEW: Pre-generation readiness check combining validate + blueprint checks.\n\nUSAGE: modelhike preflight [--input <input>] [--blueprint <blueprint>] [--format <format>]\n\nOPTIONS:\n  --input <input>         Model input: file path, directory, or '-' for stdin.\n  --blueprint <blueprint> Optional blueprint name to check against.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_list_blueprints_help() -> str {
-    "OVERVIEW: List all available code-generation blueprints.\n\nUSAGE: modelhike list-blueprints [--blueprints <blueprints>] [--format <format>]\n\nOPTIONS:\n  --blueprints <blueprints>\n                          Blueprints directory path.\n  --format <format>       Output format. (default: human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_dsl_schema_help() -> str {
-    "OVERVIEW: Print the canonical ModelHike DSL documentation as markdown (three\nbundled spec files).\n\nUSAGE: modelhike dsl-schema-in-markdown [--format <format>]\n\nOPTIONS:\n  --format <format>       Output format: human concatenates all docs with\n                          headings; json returns three string fields. (default:\n                          human)\n  -h, --help              Show help information.\n"
-}
-
-priv fn cli_devtester_help() -> str {
-    "OVERVIEW: Run a local end-to-end engine smoke flow (validate, explain, preflight,
-dry-run or generate).
-
-USAGE: modelhike devtester [--input <input>] [--blueprint <blueprint>] [--container <container>] [--output <output>] [--blueprints <blueprints>] [--format <format>]
-
-OPTIONS:
-  --input <input>         Model input file path or '-' for stdin. Defaults to
-                          the built-in inline Registry Management model.
-  --blueprint <blueprint> Blueprint to render (default: api-nestjs-monorepo).
-                          Use 'all' to smoke every available blueprint.
-  --container <container> Target container for generation. (default: APIs)
-  --output <output>       Persist generated files here instead of a dry-run
-                          preview.
-  --blueprints <blueprints>
-                          Blueprints directory path.
-  --format <format>       Output format. (default: human)
-  -h, --help              Show help information.
-"
-}
-
-priv fn cli_wasm_playground_help() -> str {
-    "OVERVIEW: Serve the offline WASM browser playground on localhost and open it in
-a browser.
-
-USAGE: modelhike wasm-playground [--port <port>] [--wasm <wasm>] [--input <input>] [--no-open]
-
-OPTIONS:
-  --port <port>           Port to bind on 127.0.0.1. (default: 4801)
-  --wasm <wasm>           Optional path to a modelhike_playground.wasm build.
-                          Overrides the embedded copy (the MODELHIKE_WASM
-                          environment variable works too).
-  --input <input>         Optional .modelhike file added to the fixture
-                          dropdown first.
-  --no-open               Do not open the browser automatically.
-  -h, --help              Show help information.
-"
-}
-
-priv fn cli_subcommand_help(cmd: str) -> Option<str> {
-    if cmd == "validate" { return .Some(cli_validate_help()) }
-    if cmd == "generate" { return .Some(cli_generate_help()) }
-    if cmd == "dry-run" { return .Some(cli_dry_run_help()) }
-    if cmd == "inline-generate" { return .Some(cli_inline_generate_help()) }
-    if cmd == "explain" { return .Some(cli_explain_help()) }
-    if cmd == "inspect" { return .Some(cli_inspect_help()) }
-    if cmd == "what-depends-on" { return .Some(cli_what_depends_on_help()) }
-    if cmd == "list-types" { return .Some(cli_list_types_help()) }
-    if cmd == "fix" { return .Some(cli_fix_help()) }
-    if cmd == "preflight" { return .Some(cli_preflight_help()) }
-    if cmd == "list-blueprints" { return .Some(cli_list_blueprints_help()) }
-    if cmd == "dsl-schema-in-markdown" { return .Some(cli_dsl_schema_help()) }
-    if cmd == "devtester" { return .Some(cli_devtester_help()) }
-    if cmd == "wasm-playground" { return .Some(cli_wasm_playground_help()) }
-    .None
-}
-
-priv fn cli_known_flags(cmd: str) -> Vec<str> {
-    let out = Vec.new<str>()
-    if cmd == "validate" { for f in ["--input", "--format", "--blueprints"] { out.push(f.clone()) } }
-    if cmd == "generate" { for f in ["--input", "--blueprint", "--container", "--system-view", "--output", "--format", "--blueprints"] { out.push(f.clone()) } }
-    if cmd == "dry-run" { for f in ["--input", "--blueprint", "--container", "--system-view", "--format", "--blueprints"] { out.push(f.clone()) } }
-    if cmd == "inline-generate" { for f in ["--input", "--inline-blueprint", "--container", "--output", "--format"] { out.push(f.clone()) } }
-    if cmd == "explain" { for f in ["--input", "--format"] { out.push(f.clone()) } }
-    if cmd == "inspect" { for f in ["--input", "--format"] { out.push(f.clone()) } }
-    if cmd == "what-depends-on" { for f in ["--input", "--change", "--new-name", "--format"] { out.push(f.clone()) } }
-    if cmd == "list-types" { for f in ["--input", "--format"] { out.push(f.clone()) } }
-    if cmd == "fix" { for f in ["--input", "--codes", "--format"] { out.push(f.clone()) } }
-    if cmd == "preflight" { for f in ["--input", "--blueprint", "--format"] { out.push(f.clone()) } }
-    if cmd == "list-blueprints" { for f in ["--blueprints", "--format"] { out.push(f.clone()) } }
-    if cmd == "dsl-schema-in-markdown" { for f in ["--format"] { out.push(f.clone()) } }
-    if cmd == "devtester" { for f in ["--input", "--blueprint", "--container", "--output", "--blueprints", "--format"] { out.push(f.clone()) } }
-    if cmd == "wasm-playground" { for f in ["--port", "--wasm", "--input", "--no-open"] { out.push(f.clone()) } }
-    out
-}
-
-/// Validates `--*` flags for a subcommand, emitting the standard
-/// unknown-option error plus a Levenshtein `Did you mean` hint. Returns the
-/// exit code when validation fails.
-priv fn cli_check_flags(cmd: str, args: Vec<str>) -> Option<u8> needs { std.sys.Stdio } {
-    let known = cli_known_flags(cmd)
-    for i in 0..args.len() {
-        let arg = args[i]
-        if i == 0 { continue }
-        if !arg.starts_with("--") { continue }
-        if arg == "--help" { continue }
-        if known.contains(arg) { continue }
-        let matches = modelhike.Suggestions.closest_matches(arg, known, 2)
-        if matches.len() > 0 {
-            cli_write_stderr("Error: Unknown option '${arg}'. Did you mean '${matches[0]}'?")
+priv fn cli_run_wasm_playground(port_value: str, wasm: Option<str>, input: Option<str>, no_open: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    let parsed_port = std.text.parse_u64(port_value) ?? 4801
+    let port: u16 = if parsed_port > 65535 { 4801u16 } else { parsed_port.to_u16() }
+    let wasm_bytes = if wasm is .Some(path) {
+        if try { std.sys.Fs.read(path)? }.ok() is .Some(bytes) {
+            bytes
         } else {
-            cli_write_stderr("Error: Unknown option '${arg}'")
+            std.sys.Stdio.eprintln("Error: cannot read wasm file at '${path}'")
+            return ToolExitCode.UsageError.as_u8()
         }
-        cli_usage_stderr(cmd)
-        return .Some(ToolExitCode.UsageError.as_u8())
+    } else {
+        wasm_playground_wasm_bytes()
     }
-    .None
-}
-
-priv fn cli_usage_line(cmd: str) -> str {
-    if cmd == "validate" { return "Usage: modelhike validate [--input <input>] [--format <format>] [--blueprints <blueprints>]" }
-    if cmd == "generate" { return "Usage: modelhike generate [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--output <output>] [--format <format>] [--blueprints <blueprints>]" }
-    if cmd == "dry-run" { return "Usage: modelhike dry-run [--input <input>] [--blueprint <blueprint>] [--container <container> ...] [--system-view <system-view> ...] [--format <format>] [--blueprints <blueprints>]" }
-    if cmd == "inline-generate" { return "Usage: modelhike inline-generate --input <input> --inline-blueprint <inline-blueprint> [--container <container> ...] [--output <output>] [--format <format>]" }
-    if cmd == "explain" { return "Usage: modelhike explain [--input <input>] [--format <format>]" }
-    if cmd == "inspect" { return "Usage: modelhike inspect <entity> [--input <input>] [--format <format>]" }
-    if cmd == "what-depends-on" { return "Usage: modelhike what-depends-on <entity> [--input <input>] [--change <change>] [--new-name <new-name>] [--format <format>]" }
-    if cmd == "list-types" { return "Usage: modelhike list-types [--input <input>] [--format <format>]" }
-    if cmd == "fix" { return "Usage: modelhike fix [--input <input>] [--codes <codes>] [--format <format>]" }
-    if cmd == "preflight" { return "Usage: modelhike preflight [--input <input>] [--blueprint <blueprint>] [--format <format>]" }
-    if cmd == "list-blueprints" { return "Usage: modelhike list-blueprints [--blueprints <blueprints>] [--format <format>]" }
-    if cmd == "dsl-schema-in-markdown" { return "Usage: modelhike dsl-schema-in-markdown [--format <format>]" }
-    "Usage: modelhike <subcommand>"
+    if wasm_bytes.len() < 8 {
+        std.sys.Stdio.eprintln("Error: no usable modelhike_playground.wasm — rebuild with: blood build modelhike.wasm_main --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm")
+        return ToolExitCode.Errors.as_u8()
+    }
+    let router = WasmPlaygroundRouter.new(move wasm_bytes)
+    if input is .Some(path) {
+        if try { std.sys.Fs.read_text(path)? }.ok() is .Some(text) {
+            router = router.with_custom_fixture(path, text)
+        } else {
+            std.sys.Stdio.eprintln("Error: cannot read input file '${path}'")
+            return ToolExitCode.UsageError.as_u8()
+        }
+    }
+    let server = WasmPlaygroundServer { router: move router, port }
+    server.serve(!no_open)
 }
 
 pub fn cli_dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if cli_help_shim(args)? is .Some(code) { return code }
+    let command = try { cli.parse<CliCommand>(args)? } catch {
+        u => return cli_usage_report(u),
+    }
     try {
-        cli_dispatch_inner(args)?
+        cli_dispatch_command(command)?
     } catch {
         std.Malformed { .. } => {
             cli_write_line(cli_error_json("invalidUTF8"))?
@@ -842,99 +299,44 @@ pub fn cli_dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
     }
 }
 
-priv fn cli_dispatch_inner(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    if args.is_empty() {
-        cli_write_stderr("Error: Unexpected argument ''")
-        cli_usage_stderr("")
-        return ToolExitCode.UsageError.as_u8()
+priv fn cli_dispatch_command(command: CliCommand) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    match command {
+        .Validate { input, format, blueprints } => cli_run_validate(input, format, blueprints)?,
+        .Generate { input, blueprint, container, system_view, output, format, blueprints } => cli_run_generate(input, format, blueprint, container, system_view, output, blueprints, true)?,
+        .DryRun { input, blueprint, container, system_view, format, blueprints } => cli_run_generate(input, format, blueprint, container, system_view, .None, blueprints, false)?,
+        .InlineGenerate { input, inline_blueprint, container, output, format } => cli_run_inline_generate(input, inline_blueprint, format, container, output)?,
+        .Explain { input, format } => cli_run_explain(input, format)?,
+        .Inspect { entity, input, format } => cli_run_inspect(input, format, entity)?,
+        .WhatDependsOn { entity, input, change, new_name, format } => cli_run_what_depends_on(input, format, entity, change, new_name)?,
+        .ListTypes { input, format } => cli_run_list_types(input, format)?,
+        .Fix { input, codes, format } => cli_run_fix(input, format, codes)?,
+        .Preflight { input, blueprint, format } => cli_run_preflight(input, format, blueprint)?,
+        .ListBlueprints { blueprints, format } => cli_run_list_blueprints(format, blueprints)?,
+        .DslSchemaInMarkdown { format } => cli_run_dsl_schema(format)?,
+        .Devtester(args) => clidev_run(args),
+        .WasmPlayground { .. } => {
+            std.sys.Stdio.eprintln("Error: wasm-playground requires the full runtime")
+            ToolExitCode.UsageError.as_u8()
+        },
     }
-    if args[0] == "--help" || args[0] == "-h" {
-        cli_write_line(cli_root_help())?
-        return ToolExitCode.Success.as_u8()
-    }
-    if args[0] == "help" {
-        if args.len() > 1 && cli_subcommand_help(args[1]) is .Some(help_text) {
-            cli_write_line(help_text)?
-        } else {
-            cli_write_line(cli_root_help())?
-        }
-        return ToolExitCode.Success.as_u8()
-    }
-    let cmd = args[0]
-    if cli_subcommand_help(cmd) is .Some(help_text) {
-        if args.contains("--help") || args.contains("-h") {
-            cli_write_line(help_text)?
-            return ToolExitCode.Success.as_u8()
-        }
-        if cmd == "devtester" { return clidev_run(args) }
-        let parsed = cli_parse_args(cmd, args)
-        if !parsed.error_kind.is_empty() {
-            cli_usage_error(cmd, parsed)
-            return ToolExitCode.UsageError.as_u8()
-        }
-        if cmd == "list-blueprints" { return cli_run_list_blueprints(parsed)? }
-        if cmd == "dsl-schema-in-markdown" { return cli_run_dsl_schema(parsed)? }
-        if cmd == "validate" { return cli_run_validate(parsed)? }
-        if cmd == "explain" { return cli_run_explain(parsed)? }
-        if cmd == "inspect" { return cli_run_inspect(parsed)? }
-        if cmd == "what-depends-on" { return cli_run_what_depends_on(parsed)? }
-        if cmd == "list-types" { return cli_run_list_types(parsed)? }
-        if cmd == "fix" { return cli_run_fix(parsed)? }
-        if cmd == "preflight" { return cli_run_preflight(parsed)? }
-        if cmd == "generate" { return cli_run_generate(parsed, true)? }
-        if cmd == "dry-run" { return cli_run_generate(parsed, false)? }
-        if cmd == "inline-generate" { return cli_run_inline_generate(parsed)? }
-    }
-    let known = cli_known_subcommands()
-    let matches = modelhike.Suggestions.closest_matches(cmd, known, 2)
-    if !matches.is_empty() {
-        cli_write_stderr("Error: Unexpected argument '${cmd}'. Did you mean '${matches[0]}'?")
-    } else {
-        cli_write_stderr("Error: Unexpected argument '${cmd}'")
-    }
-    cli_usage_stderr("")
-    ToolExitCode.UsageError.as_u8()
-}
-
-priv fn cli_known_subcommands() -> Vec<str> {
-    let out = Vec.new<str>()
-    for name in ["validate", "generate", "dry-run", "inline-generate", "explain", "inspect", "what-depends-on", "list-types", "fix", "preflight", "list-blueprints", "dsl-schema-in-markdown", "devtester", "wasm-playground"] { out.push(name.clone()) }
-    out
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
     let args = std.os.args()
-    // The wasm playground server needs raw socket access (`std.os.Libc`) and
-    // process spawning, which the testable `cli_dispatch` surface does not
-    // carry — so it is intercepted here, before the service-light dispatch.
-    if !args.is_empty() && args[0] == "wasm-playground" {
-        if args.contains("--help") || args.contains("-h") {
-            let written = try {
-                cli_write_line(cli_wasm_playground_help())?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
-            return if written { ToolExitCode.Success.as_u8() } else { ToolExitCode.Errors.as_u8() }
+    if args.len() > 0 && args[0] == "wasm-playground" {
+        let command = try { cli.parse<CliCommand>(args.clone())? } catch {
+            u => return cli_usage_report(u),
         }
-        let parsed = cli_parse_args("wasm-playground", args)
-        if !parsed.error_kind.is_empty() {
-            cli_usage_error("wasm-playground", parsed)
-            return ToolExitCode.UsageError.as_u8()
+        match command {
+            .WasmPlayground { port, wasm, input, no_open } => return cli_run_wasm_playground(port, wasm, input, no_open),
+            _ => {},
         }
-        return cli_run_wasm_playground(args)
     }
     try {
         cli_dispatch(args)?
     } catch {
         std.sys.IoError { .. } => {
-            let written = try {
-                cli_write_line("Error: input could not be read")?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
-            let _ = written
+            cli_write_line("Error: input could not be read") ?? ()
             ToolExitCode.Errors.as_u8()
         },
     }

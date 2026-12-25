@@ -48,7 +48,7 @@ test "human result formatting includes optional sections and diagnostics" {
     assert explanation.format_human().contains("Diagnostics:")
     let blueprints = BlueprintListResult.new(Vec.new<BlueprintInfo>(), [warning].to_vec())
     assert blueprints.format_human().contains("Diagnostics:")
-    assert blueprints.to_json_wire().encode_pretty().contains("W301")
+    assert std.json.encode(blueprints).contains("W301")
 }
 
 test "kit input resolves single model file plus adjacent support files using MemFs" {
@@ -114,9 +114,10 @@ test "kit validate fix inspect dependency and preflight behavior" {
 test "kit result json uses wire camel case and sorted pretty representation" {
     let diagnostic = modelhike.Diagnostic.new(.Warning, .Some("W301"), "warning", .None, Vec.new<modelhike.DiagnosticSuggestion>())
     let result = ValidationResult.new(false, [diagnostic].to_vec())
-    let encoded = result.to_json_wire().encode_pretty()
-    assert encoded.contains("\"highestSeverity\" : \"warning\"")
-    assert encoded.contains("\"valid\" : false")
+    let encoded = std.json.encode_pretty(result)
+    let decoded = std.json.decode<ValidationResult>(encoded)?
+    assert decoded.summary.highest_severity == .Some("warning")
+    assert !decoded.valid
 }
 
 test "kit list blueprints overlays explicit path and MODELHIKE_BLUEPRINTS" {

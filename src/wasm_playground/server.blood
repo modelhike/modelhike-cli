@@ -7,88 +7,39 @@ namespace modelhike_cli
 @derive(Copy)
 pub struct BrowserLauncher {}
 
-/// Opens `url` in the system browser (`open` on macOS, `xdg-open` fallback).
-/// Returns false when launching failed so the caller can print the URL.
-pub fn BrowserLauncher.open(url: str) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("open")
+priv fn browser_open(program: str, url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, url)
-    let mac = try {
+    try {
         std.sys.Process.run(cmd)?
         true
     } catch {
         std.sys.IoError { .. } | std.sys.Nonzero { .. } => false,
     }
-    if mac { return true }
-    let xcmd = std.sys.command("xdg-open")
-    std.sys.arg(mut xcmd, url)
-    try {
-        std.sys.Process.run(xcmd)?
-        true
-    } catch {
-        std.sys.IoError { .. } | std.sys.Nonzero { .. } => false,
-    }
 }
 
-priv fn wasm_send_all(fd: view std.os.Fd, bytes: [u8]) -> bool needs { std.os.Libc } {
-    let sent: u64 = 0
-    while sent < bytes.len() {
-        let n = try { std.os.send(fd, bytes[sent..bytes.len()])? } catch {
-            std.os.Errno { .. } => return false,
-        }
-        if n == 0 { return false }
-        sent += n
-    }
-    true
+/// Opens `url` in the system browser (`open` on macOS, `xdg-open` fallback).
+/// Returns false when launching failed so the caller can print the URL.
+pub fn BrowserLauncher.open(url: str) -> bool needs { std.sys.Process } {
+    browser_open("open", url) || browser_open("xdg-open", url)
 }
 
-/// Reads one HTTP request from the connection: bytes until the header
-/// terminator plus the announced Content-Length body.
-priv fn wasm_read_request(fd: view std.os.Fd) -> Option<Vec<u8>> needs { std.os.Libc } {
-    let data = Vec.new<u8>()
-    let chunk = std.bytes.Bytes.new()
-    chunk.resize(8192, 0u8)
+/// Reads one HTTP request from the connection, parsing it once complete.
+priv fn wasm_read_request(fd: view std.os.Fd) -> Option<HttpRequest> needs { std.os.Libc } {
+    let data = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.zeroed(8192)
     let rounds: u64 = 0
     while rounds < 2048 {
         rounds += 1
-        let n = try { std.os.Fd.read(fd, mut chunk.slice_mut(0, 8192))? } catch {
+        let n = try { std.os.read(fd, mut chunk.slice_mut(0, 8192))? } catch {
             std.os.Errno { .. } => return .None,
         }
         if n == 0 { break }
-        for i in 0..n { data.push(chunk.byte(i)) }
-        if wasm_request_complete(data) { return .Some(data) }
+        data.push_bytes(chunk.view_range(0, n))
         if data.len() > 1024u64 * 1024u64 { return .None }
+        if http_parse_request(data.view_of()) is .Some(request) { return .Some(request) }
     }
-    if data.is_empty() { return .None }
-    if wasm_request_complete(data) { return .Some(data) }
     .None
-}
-
-priv fn wasm_request_complete(data: [u8]) -> bool {
-    if data.len() < 4 { return false }
-    let i: u64 = 0
-    let head_end: u64 = 0
-    while i + 3 < data.len() {
-        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' {
-            head_end = i
-            break
-        }
-        i += 1
-    }
-    if head_end == 0 { return false }
-    let head = std.bytes.Bytes.from_vec(data[0..head_end].to_vec()).into_str_lossy()
-    let content_length: u64 = 0
-    for line in std.text.split(head, "\r\n") {
-        if line.len() > 15 {
-            let prefix_b = std.text.Builder.new()
-            prefix_b.push_str_range(line, 0, 15)
-            if std.text.lower(prefix_b.finish()) == "content-length:" {
-                let value_b = std.text.Builder.new()
-                value_b.push_str_range(line, 15, line.len() - 15)
-                content_length = std.text.parse_u64(std.text.trim(value_b.finish())) ?? 0
-            }
-        }
-    }
-    data.len() >= head_end + 4 + content_length
 }
 
 pub struct WasmPlaygroundServer {
@@ -118,22 +69,23 @@ pub fn WasmPlaygroundServer.serve(move s: WasmPlaygroundServer, open_browser: bo
             std.sys.Stdio.eprintln("wasm-playground: could not open a browser; visit ${url}")
         }
     } else {
-        let note = try {
+        let _ = try {
             std.sys.Stdio.write_out(std.bytes.of_str("(--no-open) visit ${url}\n"))?
             true
         } catch {
             std.sys.IoError { .. } => false,
         }
-        let _ = note
     }
     while true {
         let conn = try { std.os.accept(listener)? } catch {
             std.os.Errno { .. } => continue,
         }
-        if wasm_read_request(conn) is .Some(request_bytes) {
-            if http_parse_request(move request_bytes) is .Some(request) {
-                let response = s.router.route(request)
-                let _ = wasm_send_all(conn, http_serialize_response(response, request.method == "HEAD"))
+        if wasm_read_request(conn) is .Some(request) {
+            let omit_body = request.method == "HEAD"
+            let response = s.router.route(request)
+            let payload = http_serialize_response(response, omit_body)
+            let _ = try { std.os.send_all(conn, payload)?; true } catch {
+                std.os.Errno { .. } => false,
             }
         }
         std.os.close_quiet(move conn)

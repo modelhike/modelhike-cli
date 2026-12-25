@@ -72,7 +72,7 @@ The clean shop model has nothing to repair, so the `fix` example prints `Fixed: 
 | Document | Contents |
 |---|---|
 | [CLI Reference](docs/cli-reference.md) | All 14 subcommands, flag parsing rules, input resolution, environment variables, exit codes |
-| [Engine API](docs/kit-api.md) | `ModelHikeEngine` method-by-method reference and the complete result-type/JSON-wire catalog |
+| [Engine API](docs/kit-api.md) | `ModelHikeEngine` method-by-method reference and the complete result-type/derived-JSON catalog |
 | [WASM Playground & DevTester](docs/wasm-playground-and-devtester.md) | Localhost server architecture, HTTP routes, asset embedding, smoke-runner internals |
 | [Using modelhike-cli with Blood](docs/using-with-blood.md) | Blood package setup, engine embedding, build/test workflow, and asset regeneration |
 

@@ -12,7 +12,7 @@ test "wasm router serves index html at root" {
     let response = wasm_test_router().route(wasm_get("/"))
     assert response.status == 200
     assert response.content_type == "text/html; charset=utf-8"
-    assert std.bytes.Bytes.from_vec(response.body.clone()).into_str_lossy().contains("ModelHike Playground")
+    assert std.text.from_utf8_lossy(response.body).contains("ModelHike Playground")
 }
 
 test "wasm router serves worker js and the wasm binary with correct mime and magic" {
@@ -20,7 +20,7 @@ test "wasm router serves worker js and the wasm binary with correct mime and mag
     let js = router.route(wasm_get("/worker.js"))
     assert js.status == 200
     assert js.content_type == "application/javascript; charset=utf-8"
-    assert std.bytes.Bytes.from_vec(js.body.clone()).into_str_lossy().contains("pg_run")
+    assert std.text.from_utf8_lossy(js.body).contains("pg_run")
     let wasm = router.route(wasm_get("/modelhike_playground.wasm"))
     assert wasm.status == 200
     assert wasm.content_type == "application/wasm"
@@ -35,13 +35,13 @@ test "wasm router serves fixtures and health and 404s unknown paths" {
     let router = wasm_test_router()
     let fixtures = router.route(wasm_get("/api/fixtures"))
     assert fixtures.status == 200
-    let text = std.bytes.Bytes.from_vec(fixtures.body.clone()).into_str_lossy()
+    let text = std.text.from_utf8_lossy(fixtures.body)
     assert text.contains("\"name\":\"leave\"")
     assert text.contains("\"name\":\"inventory\"")
     assert text.contains("\"name\":\"order_payment\"")
     let health = router.route(wasm_get("/api/health"))
     assert health.status == 200
-    assert std.bytes.Bytes.from_vec(health.body.clone()).into_str_lossy() == "{\"status\":\"ok\",\"mode\":\"wasm-playground\"}"
+    assert std.text.from_utf8_lossy(health.body) == "{\"status\":\"ok\",\"mode\":\"wasm-playground\"}"
     let missing = router.route(wasm_get("/nope"))
     assert missing.status == 404
     let post = router.route(HttpRequest { method: "POST", path: "/", query: "", body: Vec.new<u8>() })
@@ -50,7 +50,7 @@ test "wasm router serves fixtures and health and 404s unknown paths" {
 
 test "wasm router puts a custom fixture first" {
     let router = wasm_test_router().with_custom_fixture("mine.modelhike", "custom-content")
-    let text = std.bytes.Bytes.from_vec(router.route(wasm_get("/api/fixtures")).body.clone()).into_str_lossy()
+    let text = std.text.from_utf8_lossy(router.route(wasm_get("/api/fixtures")).body)
     assert text.contains("\"name\":\"mine.modelhike\"")
     assert text.contains("custom-content")
 }
@@ -78,7 +78,7 @@ test "http request parser handles get and post with content length" {
 
 test "http response serializer writes status headers and body" {
     let bytes = http_serialize_response(HttpResponse.ok_json("{}"), false)
-    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    let text = std.text.from_utf8_lossy(bytes)
     assert text.contains("HTTP/1.1 200 OK\r\n")
     assert text.contains("Content-Type: application/json; charset=utf-8\r\n")
     assert text.contains("Content-Length: 2\r\n")
@@ -86,15 +86,15 @@ test "http response serializer writes status headers and body" {
     assert text.contains("Cache-Control: no-store\r\n")
     assert text.ends_with("\r\n\r\n{}")
     let nf = http_serialize_response(HttpResponse.not_found(), false)
-    assert std.bytes.Bytes.from_vec(move nf).into_str_lossy().contains("404 Not Found")
+    assert std.text.from_utf8_lossy(nf).contains("404 Not Found")
 }
 
 test "http response serializer omits body bytes for HEAD while keeping Content-Length" {
     let bytes = http_serialize_response(HttpResponse.ok_html("<html>hello</html>"), true)
-    let text = std.bytes.Bytes.from_vec(move bytes).into_str_lossy()
+    let text = std.text.from_utf8_lossy(bytes)
     assert text.contains("Content-Length: 18\r\n")
     assert text.ends_with("\r\n\r\n")
     assert !text.contains("hello")
     let full = http_serialize_response(HttpResponse.ok_html("<html>hello</html>"), false)
-    assert std.bytes.Bytes.from_vec(move full).into_str_lossy().ends_with("\r\n\r\n<html>hello</html>")
+    assert std.text.from_utf8_lossy(full).ends_with("\r\n\r\n<html>hello</html>")
 }

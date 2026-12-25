@@ -8,5 +8,8 @@ namespace modelhike_cli.devtester
 // subcommand).
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    modelhike_cli.clidev_run(std.os.args())
+    let args = try { cli.parse<modelhike_cli.DevtesterArgs>(std.os.args())? } catch {
+        u => return modelhike_cli.cli_usage_report(u),
+    }
+    modelhike_cli.clidev_run(args)
 }

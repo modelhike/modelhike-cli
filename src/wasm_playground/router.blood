@@ -19,32 +19,21 @@ pub fn WasmPlaygroundRouter.with_custom_fixture(move r: WasmPlaygroundRouter, na
     r
 }
 
-priv fn wasm_json_escape(s: str) -> str {
-    let out = std.text.Builder.new()
-    out.push_str("\"")
-    let escaped = std.text.replace(std.text.replace(std.text.replace(std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n"), "\r", "\\r"), "\t", "\\t")
-    out.push_str(escaped)
-    out.push_str("\"")
-    out.finish()
+@derive(std.Json)
+priv struct PlaygroundFixture {
+    name: str,
+    content: str,
 }
 
 pub fn WasmPlaygroundRouter.fixtures_json(r: WasmPlaygroundRouter) -> str {
-    let out = std.text.Builder.new()
-    out.push_str("[")
-    let first = true
-    if r.custom_fixture_name is .Some(name) {
-        if r.custom_fixture_content is .Some(content) {
-            out.push_str("{\"name\":${wasm_json_escape(name)},\"content\":${wasm_json_escape(content)}}")
-            first = false
-        }
+    let fixtures = Vec.new<PlaygroundFixture>()
+    if r.custom_fixture_name is .Some(name) && r.custom_fixture_content is .Some(content) {
+        fixtures.push(PlaygroundFixture { name: name.clone(), content: content.clone() })
     }
     for pair in wasm_web_fixtures() {
-        if !first { out.push_str(",") }
-        first = false
-        out.push_str("{\"name\":${wasm_json_escape(pair.0)},\"content\":${wasm_json_escape(pair.1)}}")
+        fixtures.push(PlaygroundFixture { name: pair.0.clone(), content: pair.1.clone() })
     }
-    out.push_str("]")
-    out.finish()
+    std.json.encode(fixtures)
 }
 
 pub fn WasmPlaygroundRouter.route(r: WasmPlaygroundRouter, req: HttpRequest) -> HttpResponse {

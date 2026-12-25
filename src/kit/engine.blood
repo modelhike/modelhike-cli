@@ -9,11 +9,6 @@ pub fn ModelHikeEngine.new(blueprints_path: Option<str>) -> ModelHikeEngine {
 }
 
 
-priv fn engine_contains(items: [str], wanted: str) -> bool {
-    for item in items { if item == wanted { return true } }
-    false
-}
-
 priv fn engine_normalize_name(s: str) -> str {
     std.text.lower(std.text.replace(std.text.replace(std.text.replace(std.text.trim(s), " ", ""), "-", ""), "_", ""))
 }
@@ -74,15 +69,11 @@ priv fn engine_type_debug_wire(t: modelhike.TypeInfo) -> str {
         .Buffer => "Buffer",
         .Id => "Id",
         .Any => "Any",
-        .Reference(r) => {
-            let target = modelhike.ReferenceTarget { target_name: r.target_name.clone(), given_name: r.given_name.clone(), field_name: r.field_name.clone(), field_type_name: r.field_type_name.clone() }
-            "Ref@${engine_render_ref_target(target)}"
-        },
+        .Reference(r) => "Ref@${engine_render_ref_target(r)}",
         .MultiReference(targets) => "Reference@${engine_join_ref_targets(targets)}",
         .ExtendedReference(r) => {
             if r.target_name.is_empty() { return "ExtendedReference" }
-            let target = modelhike.ReferenceTarget { target_name: r.target_name.clone(), given_name: r.given_name.clone(), field_name: r.field_name.clone(), field_type_name: r.field_type_name.clone() }
-            "ExtendedReference@${engine_render_ref_target(target)}"
+            "ExtendedReference@${engine_render_ref_target(r)}"
         },
         .MultiExtendedReference(targets) => "ExtendedReference@${engine_join_ref_targets(targets)}",
         .CodedValue(v) => "CodedValue@${v}",
@@ -96,56 +87,59 @@ priv fn engine_render_ref_target(t: modelhike.ReferenceTarget) -> str {
 }
 
 priv fn engine_join_ref_targets(targets: [modelhike.ReferenceTarget]) -> str {
-    let rendered = Vec.new<str>()
-    for target in targets { rendered.push(engine_render_ref_target(target)) }
-    std.text.join(rendered, ",")
+    std.text.join([engine_render_ref_target(target) for target in targets], ",")
 }
 
 priv fn engine_required_wire(required: modelhike.PropertyRequired) -> str {
     match required {
-        .Optional => "no",
-        .PrivateInternal => "no",
+        .Optional | .PrivateInternal => "no",
         _ => "yes",
     }
 }
 
-priv fn engine_map_entity(ms: modelhike.ModelSpace, entity: modelhike.DomainObject, module: modelhike.C4Component, entity_position: u64) -> EntitySummary {
-    let properties = Vec.new<PropertySummary>()
-    for prop in entity.properties {
-        properties.push(PropertySummary {
-            name: prop.name.clone(),
-            display_name: prop.givenname.clone(),
-            type_name: engine_type_wire(prop.type_info),
-            required: engine_required_wire(prop.required),
-        })
+priv fn engine_map_object(
+    name: str,
+    display_name: str,
+    kind: str,
+    properties: [modelhike.Property],
+    methods: [modelhike.MethodObject],
+    apis: [modelhike.Api],
+    attached_sections: [modelhike.AttachedSection],
+    annotations: [modelhike.Annotation],
+    tags: [modelhike.Tag],
+) -> EntitySummary {
+    let mapped_properties = [PropertySummary {
+        name: prop.name.clone(),
+        display_name: prop.givenname.clone(),
+        type_name: engine_type_wire(prop.type_info),
+        required: engine_required_wire(prop.required),
+    } for prop in properties]
+    let mapped_methods = [MethodSummary {
+        name: method.name.clone(),
+        display_name: method.givenname.clone(),
+        parameters: [param.name.clone() for param in method.params],
+        return_type: engine_type_wire(method.return_type),
+    } for method in methods]
+    let mapped_annotations = Vec.new<str>()
+    let mapped_apis = Vec.new<ApiSummary>()
+    for api in apis {
+        mapped_apis.push(ApiSummary { name: engine_api_name(api.api_type, name, api.name), api_type: engine_api_type_wire(api.api_type) })
     }
-    let methods = Vec.new<MethodSummary>()
-    for method in entity.methods {
-        let params = Vec.new<str>()
-        for param in method.params { params.push(param.name.clone()) }
-        methods.push(MethodSummary { name: method.name.clone(), display_name: method.givenname.clone(), parameters: params, return_type: engine_type_wire(method.return_type) })
-    }
-    let annotations = Vec.new<str>()
-    let tags = Vec.new<str>()
-    let apis = Vec.new<ApiSummary>()
-    for api in entity.apis {
-        apis.push(ApiSummary { name: engine_api_name(api.api_type, entity.name, api.name), api_type: engine_api_type_wire(api.api_type) })
-    }
-    for section in entity.attached_sections {
+    for section in attached_sections {
         if std.text.lower(section.name) == "apis" {
-            annotations.push("apis")
-            if entity.apis.is_empty() {
+            mapped_annotations.push("apis")
+            if apis.is_empty() {
                 for api in section.apis {
-                    apis.push(ApiSummary { name: engine_api_name(api.api_type, entity.name, api.name), api_type: engine_api_type_wire(api.api_type) })
+                    mapped_apis.push(ApiSummary { name: engine_api_name(api.api_type, name, api.name), api_type: engine_api_type_wire(api.api_type) })
                 }
             }
-            if entity.apis.is_empty() && section.apis.is_empty() {
+            if apis.is_empty() && section.apis.is_empty() {
                 for annotation in section.annotations {
                     if std.text.lower(annotation.name) == "apis" {
                         for value in annotation.values {
-                            let kind = modelhike.ApiType.parse(value)
-                            if kind != modelhike.ApiType.Unknown {
-                                apis.push(ApiSummary { name: engine_api_name(kind, entity.name, value), api_type: engine_api_type_wire(kind) })
+                            let api_kind = modelhike.ApiType.parse(value)
+                            if api_kind != modelhike.ApiType.Unknown {
+                                mapped_apis.push(ApiSummary { name: engine_api_name(api_kind, name, value), api_type: engine_api_type_wire(api_kind) })
                             }
                         }
                     }
@@ -153,86 +147,46 @@ priv fn engine_map_entity(ms: modelhike.ModelSpace, entity: modelhike.DomainObje
             }
         }
     }
-    for annotation in entity.annotations {
-        if !annotations.contains(annotation.name) { annotations.push(annotation.name.clone()) }
-    }
-    for tag in entity.tags {
-        tags.push(tag.name.clone())
+    for annotation in annotations {
+        if !mapped_annotations.contains(annotation.name) { mapped_annotations.push(annotation.name.clone()) }
     }
     EntitySummary {
-        name: entity.name.clone(),
-        display_name: entity.givenname.clone(),
-        kind: entity.artifact_kind.as_str(),
-        properties,
-        methods,
-        annotations,
-        tags,
-        apis,
+        name: name.clone(),
+        display_name: display_name.clone(),
+        kind: kind.clone(),
+        properties: mapped_properties,
+        methods: mapped_methods,
+        annotations: mapped_annotations,
+        tags: [tag.name.clone() for tag in tags],
+        apis: mapped_apis,
     }
+}
+
+priv fn engine_map_entity(entity: modelhike.DomainObject) -> EntitySummary {
+    engine_map_object(entity.name, entity.givenname, entity.artifact_kind.as_str(), entity.properties, entity.methods, entity.apis, entity.attached_sections, entity.annotations, entity.tags)
 }
 
 /// Maps a DTO into the entity summary shape, treating it as a data
 /// transfer object rather than a domain entity.
-priv fn engine_map_dto(ms: modelhike.ModelSpace, dto: modelhike.DtoObject) -> EntitySummary {
-    let properties = Vec.new<PropertySummary>()
-    for prop in dto.properties {
-        properties.push(PropertySummary { name: prop.name.clone(), display_name: prop.givenname.clone(), type_name: engine_type_wire(prop.type_info), required: engine_required_wire(prop.required) })
-    }
-    let methods = Vec.new<MethodSummary>()
-    for method in dto.methods {
-        let params = Vec.new<str>()
-        for param in method.params { params.push(param.name.clone()) }
-        methods.push(MethodSummary { name: method.name.clone(), display_name: method.givenname.clone(), parameters: params, return_type: engine_type_wire(method.return_type) })
-    }
-    let annotations = Vec.new<str>()
-    let apis = Vec.new<ApiSummary>()
-    for api in dto.apis { apis.push(ApiSummary { name: engine_api_name(api.api_type, dto.name, api.name), api_type: engine_api_type_wire(api.api_type) }) }
-    for section in dto.attached_sections {
-        if std.text.lower(section.name) == "apis" {
-            annotations.push("apis")
-            if dto.apis.is_empty() {
-                for api in section.apis { apis.push(ApiSummary { name: engine_api_name(api.api_type, dto.name, api.name), api_type: engine_api_type_wire(api.api_type) }) }
-            }
-            if dto.apis.is_empty() && section.apis.is_empty() {
-                for annotation in section.annotations {
-                    if std.text.lower(annotation.name) == "apis" {
-                        for value in annotation.values {
-                            let kind = modelhike.ApiType.parse(value)
-                            if kind != modelhike.ApiType.Unknown { apis.push(ApiSummary { name: engine_api_name(kind, dto.name, value), api_type: engine_api_type_wire(kind) }) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for annotation in dto.annotations { if !annotations.contains(annotation.name) { annotations.push(annotation.name.clone()) } }
-    let tags = Vec.new<str>()
-    for tag in dto.tags { tags.push(tag.name.clone()) }
-    EntitySummary {
-        name: dto.name.clone(),
-        display_name: dto.givenname.clone(),
-        kind: dto.artifact_kind.as_str(),
-        properties,
-        methods,
-        annotations,
-        tags,
-        apis,
-    }
+priv fn engine_map_dto(dto: modelhike.DtoObject) -> EntitySummary {
+    engine_map_object(dto.name, dto.givenname, dto.artifact_kind.as_str(), dto.properties, dto.methods, dto.apis, dto.attached_sections, dto.annotations, dto.tags)
 }
 
 priv fn engine_map_module(ms: modelhike.ModelSpace, module_id: modelhike.ModuleId) -> ModuleSummary {
     let module = ms.modules[module_id.index()]
     let objects = Vec.new<EntitySummary>()
-    for i in 0..module.entity_ids.len() {
-        let entity = ms.entities[module.entity_ids[i].index()]
-        objects.push(engine_map_entity(ms, entity, module, i))
+    for entity_id in module.entity_ids {
+        objects.push(engine_map_entity(ms.entities[entity_id.index()]))
     }
     for dto_id in module.dto_ids {
-        objects.push(engine_map_dto(ms, ms.dtos[dto_id.index()]))
+        objects.push(engine_map_dto(ms.dtos[dto_id.index()]))
     }
-    let submodules = Vec.new<ModuleSummary>()
-    for id in module.submodule_ids { submodules.push(engine_map_module(ms, id)) }
-    ModuleSummary { name: module.name.clone(), display_name: module.givenname.clone(), objects, submodules }
+    ModuleSummary {
+        name: module.name.clone(),
+        display_name: module.givenname.clone(),
+        objects,
+        submodules: [engine_map_module(ms, id) for id in module.submodule_ids],
+    }
 }
 
 priv fn engine_module_for_container(ms: modelhike.ModelSpace, container: modelhike.C4Container) -> Vec<modelhike.ModuleId> {
@@ -249,7 +203,15 @@ priv fn engine_module_for_container(ms: modelhike.ModelSpace, container: modelhi
     out
 }
 
-priv fn engine_count_module(ms: modelhike.ModelSpace, m: ModuleSummary, mut summary: ModelSummary) {
+priv fn engine_empty_summary() -> ModelSummary {
+    ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 }
+}
+
+priv fn engine_empty_explanation(move diagnostics: Vec<modelhike.Diagnostic>) -> ExplanationResult {
+    ExplanationResult { containers: Vec.new<ContainerSummary>(), diagnostics: move diagnostics, summary: engine_empty_summary() }
+}
+
+priv fn engine_count_module(m: ModuleSummary, mut summary: ModelSummary) {
     summary.module_count += 1
     for object in m.objects {
         summary.entity_count += 1
@@ -257,18 +219,18 @@ priv fn engine_count_module(ms: modelhike.ModelSpace, m: ModuleSummary, mut summ
         summary.method_count += object.methods.len()
         summary.api_count += object.apis.len()
     }
-    for sub in m.submodules { engine_count_module(ms, sub, mut summary) }
+    for sub in m.submodules { engine_count_module(sub, mut summary) }
 }
 
 priv fn engine_explain_space(ms: modelhike.ModelSpace, move diagnostics: Vec<modelhike.Diagnostic>) -> ExplanationResult {
     let sorted_diagnostics = engine_sort_diagnostics(diagnostics)
     let containers = Vec.new<ContainerSummary>()
-    let summary = ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 }
+    let summary = engine_empty_summary()
     for container in ms.containers {
         let modules = Vec.new<ModuleSummary>()
         for module_id in engine_module_for_container(ms, container) {
             let mapped = engine_map_module(ms, module_id)
-            engine_count_module(ms, mapped, mut summary)
+            engine_count_module(mapped, mut summary)
             modules.push(move mapped)
         }
         summary.container_count += 1
@@ -283,28 +245,9 @@ priv fn engine_explain_space(ms: modelhike.ModelSpace, move diagnostics: Vec<mod
 /// `.`/`..` components WITHOUT resolving symlinks (reports `/tmp/...`, not
 /// `/private/tmp/...`).
 priv fn engine_absolutize(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    let joined = if path.starts_with("/") { path.clone() } else {
-        // Relative inputs resolve against the real working directory (getcwd),
-        // not the inherited `PWD`.
-        let cwd = if engine_resolve_output_root(".") is .Some(resolved) { resolved } else { std.sys.Env.var("PWD") ?? "." }
-        if cwd.ends_with("/") { "${cwd}${path}" } else { "${cwd}/${path}" }
-    }
-    let parts = Vec.new<str>()
-    for part in std.text.split(joined, "/") {
-        if part.is_empty() || part == "." { continue }
-        if part == ".." {
-            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
-            continue
-        }
-        parts.push(part.clone())
-    }
-    let out = std.text.Builder.new()
-    for part in parts {
-        out.push_byte('/')
-        out.push_str(part)
-    }
-    if parts.is_empty() { return "/" }
-    out.finish()
+    let cwd = engine_resolve_output_root(".") ?? (std.sys.Env.var("PWD") ?? ".")
+    let joined = if path.starts_with("/") { path.clone() } else { std.path.join(cwd, path) }
+    std.path.normalize(joined)
 }
 
 priv fn engine_no_model_files_diagnostic(path: str) -> modelhike.Diagnostic needs { std.sys.Env, std.sys.Fs } {
@@ -323,19 +266,22 @@ priv fn engine_empty_dir_path(input: ModelInput) -> Option<str> needs { std.sys.
     .None
 }
 
-priv fn engine_load_space(e: ModelHikeEngine, move input: ModelInput) -> modelhike.ModelSpace needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn engine_parse_input(move input: ModelInput) -> (modelhike.ModelSpace, modelhike.LoadedInput, Vec<modelhike.Diagnostic>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let loaded = input.resolve()?
-    let syntax_errors = modelhike.validate_syntax_errors(loaded)
-    let parsed = modelhike.ModelFileParser.parse_loaded(move loaded)
+    let syntax_errors = modelhike.ValidateModelsPass.syntax_errors(loaded)
+    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
     let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    (ms, loaded, syntax_errors)
+}
+
+priv fn engine_load_space(move input: ModelInput) -> modelhike.ModelSpace needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (ms, _, syntax_errors) = engine_parse_input(move input)?
     ms.diagnostics = syntax_errors
     ms
 }
 
-priv fn engine_load_and_validate(e: ModelHikeEngine, move input: ModelInput) -> Vec<modelhike.Diagnostic> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let loaded = input.resolve()?
-    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
-    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+priv fn engine_load_and_validate(move input: ModelInput) -> Vec<modelhike.Diagnostic> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (ms, loaded, _) = engine_parse_input(move input)?
     if engine_pipeline_failed(ms) { return [engine_pipeline_failed_diagnostic()].to_vec() }
     engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded))
 }
@@ -344,7 +290,7 @@ pub fn ModelHikeEngine.validate(e: ModelHikeEngine, move input: ModelInput) -> V
     if engine_empty_dir_path(input)? is .Some(path) {
         return ValidationResult.new(false, [engine_no_model_files_diagnostic(path)].to_vec())
     }
-    let diagnostics = engine_load_and_validate(e, move input)?
+    let diagnostics = engine_load_and_validate(move input)?
     ValidationResult.new(diagnostics.is_empty(), move diagnostics)
 }
 
@@ -352,7 +298,7 @@ pub fn ModelHikeEngine.validate(e: ModelHikeEngine, move input: ModelInput) -> V
 /// command — including load-only ones — surfaces these parse errors.
 priv fn engine_invalid_annotation_diagnostics(ms: modelhike.ModelSpace) -> Vec<modelhike.Diagnostic> {
     let out = Vec.new<modelhike.Diagnostic>()
-    modelhike.validate_invalid_annotation_lines_pub(mut out, ms)
+    modelhike.ValidateModelsPass.invalid_annotation_lines(mut out, ms)
     out
 }
 
@@ -366,27 +312,15 @@ priv fn engine_parse_error_diagnostics(ms: modelhike.ModelSpace) -> Vec<modelhik
 
 pub fn ModelHikeEngine.explain(e: ModelHikeEngine, move input: ModelInput) -> ExplanationResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     if engine_empty_dir_path(input)? is .Some(path) {
-        return ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: [engine_no_model_files_diagnostic(path)].to_vec(),
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+        return engine_empty_explanation([engine_no_model_files_diagnostic(path)].to_vec())
     }
-    let ms = engine_load_space(e, move input)?
+    let ms = engine_load_space(move input)?
     if engine_pipeline_failed(ms) {
-        return ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: [engine_pipeline_failed_diagnostic()].to_vec(),
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+        return engine_empty_explanation([engine_pipeline_failed_diagnostic()].to_vec())
     }
     let parse_errors = engine_parse_error_diagnostics(ms)
     if !parse_errors.is_empty() {
-        return ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: parse_errors,
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+        return engine_empty_explanation(parse_errors)
     }
     engine_explain_space(ms, ms.diagnostics.clone())
 }
@@ -417,34 +351,27 @@ priv fn engine_find_entity(explanation: ExplanationResult, query: str) -> Option
 /// `@`, strip at the first `.` and first `[`, then normalize.
 priv fn dep_normalized_reference_type(raw: str) -> str {
     let t = std.text.trim(raw)
-    let bytes = std.bytes.of_str(t)
-    let at: u64 = t.len()
-    for i in 0..t.len() {
-        if bytes[i] == '@' { at = i }
+    let at = try { std.text.rfind(t, "@")? } catch {
+        std.NotFound { .. } => t.len(),
     }
     let start = if at < t.len() { at + 1 } else { 0 }
-    let stop: u64 = t.len()
-    for i in start..t.len() {
-        if bytes[i] == '.' || bytes[i] == '[' { stop = i; break }
-    }
-    engine_normalize_name(fix_slice(t, start, stop))
+    let stop = std.text.find_byte_from(t, start, { b => b == '.' || b == '[' }) ?? t.len()
+    engine_normalize_name(t[start..stop].clone())
 }
 
 /// Target reference extraction: text after the last `@`, cut at
 /// the first `.`.
 priv fn dep_extract_target_reference(raw: str) -> Option<str> {
     let t = std.text.trim(raw)
-    let bytes = std.bytes.of_str(t)
-    let at: u64 = t.len()
-    for i in 0..t.len() {
-        if bytes[i] == '@' { at = i }
+    let at = try { std.text.rfind(t, "@")? } catch {
+        std.NotFound { .. } => return .None,
     }
-    if at >= t.len() { return .None }
-    let stop: u64 = t.len()
-    for i in (at + 1)..t.len() {
-        if bytes[i] == '.' { stop = i; break }
-    }
-    .Some(fix_slice(t, at + 1, stop))
+    let stop = std.text.find_byte_from(t, at + 1, { b => b == '.' }) ?? t.len()
+    .Some(t[at + 1..stop].clone())
+}
+
+priv fn dep_info(entity_name: str, location: str, reference_kind: str, raw_value: str) -> DependentInfo {
+    DependentInfo { entity_name: entity_name.clone(), location: location.clone(), reference_kind: reference_kind.clone(), raw_value: raw_value.clone() }
 }
 
 priv fn dep_key3(d: DependentInfo) -> str {
@@ -463,52 +390,27 @@ priv fn dep_collect_module(module: ModuleSummary, wanted: str, mut out: Vec<Depe
     for object in module.objects {
         for property in object.properties {
             if dep_normalized_reference_type(property.type_name) == wanted {
-                out.push(DependentInfo {
-                    entity_name: object.display_name.clone(),
-                    location: "property ${property.display_name}",
-                    reference_kind: "propertyType",
-                    raw_value: property.type_name.clone(),
-                })
+                out.push(dep_info(object.display_name, "property ${property.display_name}", "propertyType", property.type_name))
             }
             if dep_extract_target_reference(property.type_name) is .Some(target) {
                 if engine_normalize_name(target) == wanted {
-                    out.push(DependentInfo {
-                        entity_name: object.display_name.clone(),
-                        location: "property ${property.display_name} constraint target",
-                        reference_kind: "constraintRef",
-                        raw_value: target.clone(),
-                    })
+                    out.push(dep_info(object.display_name, "property ${property.display_name} constraint target", "constraintRef", target))
                 }
             }
         }
         for method in object.methods {
             if dep_normalized_reference_type(method.return_type) == wanted {
-                out.push(DependentInfo {
-                    entity_name: object.display_name.clone(),
-                    location: "method ${method.display_name} return type",
-                    reference_kind: "methodReturnType",
-                    raw_value: method.return_type.clone(),
-                })
+                out.push(dep_info(object.display_name, "method ${method.display_name} return type", "methodReturnType", method.return_type))
             }
         }
         for annotation in object.annotations {
             if engine_normalize_name(annotation) == wanted {
-                out.push(DependentInfo {
-                    entity_name: object.display_name.clone(),
-                    location: "annotation",
-                    reference_kind: "annotation",
-                    raw_value: annotation.clone(),
-                })
+                out.push(dep_info(object.display_name, "annotation", "annotation", annotation))
             }
         }
         for tag in object.tags {
             if engine_normalize_name(tag) == wanted {
-                out.push(DependentInfo {
-                    entity_name: object.display_name.clone(),
-                    location: "tag",
-                    reference_kind: "tag",
-                    raw_value: tag.clone(),
-                })
+                out.push(dep_info(object.display_name, "tag", "tag", tag))
             }
         }
     }
@@ -540,32 +442,17 @@ priv fn dep_collect_live_object(entity_name: str, props: [modelhike.Property], m
     for prop in props {
         for constraint in prop.applied_constraints {
             if engine_normalize_name(constraint) == wanted {
-                out.push(DependentInfo {
-                    entity_name: entity_name.clone(),
-                    location: "property ${prop.givenname} applied constraint",
-                    reference_kind: "appliedConstraint",
-                    raw_value: constraint.clone(),
-                })
+                out.push(dep_info(entity_name, "property ${prop.givenname} applied constraint", "appliedConstraint", constraint))
             }
         }
         if prop.applied_default_expression is .Some(expr) && engine_normalize_name(expr) == wanted {
-            out.push(DependentInfo {
-                entity_name: entity_name.clone(),
-                location: "property ${prop.givenname} default expression",
-                reference_kind: "defaultExpression",
-                raw_value: "@${expr}",
-            })
+            out.push(dep_info(entity_name, "property ${prop.givenname} default expression", "defaultExpression", "@${expr}"))
         }
     }
     for method in methods {
         for param in method.params {
             if dep_type_matches(param.type_info, query_lower) {
-                out.push(DependentInfo {
-                    entity_name: entity_name.clone(),
-                    location: "method ${method.givenname} parameter ${param.name}",
-                    reference_kind: "methodParamType",
-                    raw_value: engine_type_debug_wire(param.type_info),
-                })
+                out.push(dep_info(entity_name, "method ${method.givenname} parameter ${param.name}", "methodParamType", engine_type_debug_wire(param.type_info)))
             }
         }
     }
@@ -598,35 +485,22 @@ priv fn engine_live_dependents(ms: modelhike.ModelSpace, query: str) -> Vec<Depe
             dep_collect_live_module(ms, module, wanted, query_lower, mut out)
             for expr in module.expressions {
                 if dep_type_matches(expr.type_info, query_lower) {
-                    out.push(DependentInfo {
-                        entity_name: "[module] ${module.givenname}",
-                        location: "expression ${expr.givenname} type",
-                        reference_kind: "moduleExpression",
-                        raw_value: engine_type_debug_wire(expr.type_info),
-                    })
+                    out.push(dep_info("[module] ${module.givenname}", "expression ${expr.givenname} type", "moduleExpression", engine_type_debug_wire(expr.type_info)))
                 }
             }
             for constraint in module.named_constraints {
                 if engine_normalize_name(constraint.name) == wanted {
-                    out.push(DependentInfo {
-                        entity_name: "[module] ${module.givenname}",
-                        location: "named constraint",
-                        reference_kind: "namedConstraint",
-                        raw_value: constraint.name.clone(),
-                    })
+                    out.push(dep_info("[module] ${module.givenname}", "named constraint", "namedConstraint", constraint.name))
                 }
             }
         }
     }
     // deduplicate by entity|location|kind|rawValue, preserving first occurrence
     let deduped = Vec.new<DependentInfo>()
-    let seen = Vec.new<str>()
+    let seen = Set.new<str>()
     for dep in out {
         let key = dep_key4(dep)
-        if !seen.contains(key) {
-            seen.push(key.clone())
-            deduped.push(dep.clone())
-        }
+        if seen.insert(move key) { deduped.push(dep.clone()) }
     }
     deduped
 }
@@ -635,14 +509,11 @@ priv fn engine_live_dependents(ms: modelhike.ModelSpace, query: str) -> Vec<Depe
 /// live entries whose entity|location|kind already exists are dropped, then
 /// everything is sorted lexicographically by the same triple.
 priv fn engine_merge_dependents(snapshot_deps: Vec<DependentInfo>, live_deps: Vec<DependentInfo>) -> Vec<DependentInfo> {
-    let all = Vec.new<DependentInfo>()
-    for dep in snapshot_deps { all.push(dep.clone()) }
+    let snapshot_keys = Set.new<str>()
+    for dep in snapshot_deps { let _ = snapshot_keys.insert(dep_key3(dep)) }
+    let all = snapshot_deps.clone()
     for dep in live_deps {
-        let key = dep_key3(dep)
-        let exists = for existing in snapshot_deps {
-            if dep_key3(existing) == key { break true }
-        } else { false }
-        if !exists { all.push(dep.clone()) }
+        if !snapshot_keys.contains(dep_key3(dep)) { all.push(dep.clone()) }
     }
     dep_sort(mut all)
     all
@@ -658,59 +529,43 @@ pub fn ModelHikeEngine.inspect(e: ModelHikeEngine, move input: ModelInput, entit
     if engine_empty_dir_path(input)? is .Some(path) {
         return InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics: [engine_no_model_files_diagnostic(path)].to_vec() }
     }
-    let loaded = input.resolve()?
-    let parsed = modelhike.ModelFileParser.parse_loaded(move loaded)
-    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    let (ms, _, _) = engine_parse_input(move input)?
     let parse_errors = engine_parse_error_diagnostics(ms)
     let explanation = if engine_pipeline_failed(ms) {
-        ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: [engine_pipeline_failed_diagnostic()].to_vec(),
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+        engine_empty_explanation([engine_pipeline_failed_diagnostic()].to_vec())
     } else if !parse_errors.is_empty() {
-        ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: parse_errors,
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+        engine_empty_explanation(parse_errors)
     } else {
         engine_explain_space(ms, ms.diagnostics.clone())
     }
-    let found = engine_find_entity(explanation, entity_name)
     let diagnostics = explanation.diagnostics.clone()
-    if found is .None {
+    let .Some(entity) = engine_find_entity(explanation, entity_name) else {
         diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Entity '${entity_name}' was not found in the loaded model.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
         return InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics }
     }
-    if found is .Some(entity) {
-        let artifacts = Vec.new<str>()
-        for api in entity.apis { artifacts.push("${api.api_type}: ${api.name}") }
-        let references = Vec.new<ReferenceInfo>()
-        for dep in engine_snapshot_dependents(explanation, entity.name) {
-            references.push(ReferenceInfo { container_name: "", entity_name: dep.entity_name.clone(), module_name: "", property_name: dep.location.clone(), reference_type: dep.raw_value.clone() })
-        }
-        return InspectionResult { entity: .Some(move entity), references, generated_artifacts: artifacts, diagnostics }
-    }
-    InspectionResult { entity: .None, references: Vec.new<ReferenceInfo>(), generated_artifacts: Vec.new<str>(), diagnostics }
+    let artifacts = ["${api.api_type}: ${api.name}" for api in entity.apis]
+    let references = [ReferenceInfo {
+        container_name: "",
+        entity_name: dep.entity_name.clone(),
+        module_name: "",
+        property_name: dep.location.clone(),
+        reference_type: dep.raw_value.clone(),
+    } for dep in engine_snapshot_dependents(explanation, entity.name)]
+    InspectionResult { entity: .Some(move entity), references, generated_artifacts: artifacts, diagnostics }
 }
 
 pub fn ModelHikeEngine.what_depends_on(e: ModelHikeEngine, move input: ModelInput, entity_name: str, change: Option<str>, new_name: Option<str>) -> DependencyResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     if engine_empty_dir_path(input)? is .Some(path) {
         return DependencyResult { entity: entity_name.clone(), dependents: Vec.new<DependentInfo>(), breaking_changes: Vec.new<BreakingChange>(), diagnostics: [engine_no_model_files_diagnostic(path)].to_vec() }
     }
-    let ms = engine_load_space(e, move input)?
+    let ms = engine_load_space(move input)?
+    let pipeline_failed = engine_pipeline_failed(ms)
     let parse_errors = engine_parse_error_diagnostics(ms)
-    let failed = engine_pipeline_failed(ms) || !parse_errors.is_empty()
-    let diagnostics = if engine_pipeline_failed(ms) { [engine_pipeline_failed_diagnostic()].to_vec() }
+    let diagnostics = if pipeline_failed { [engine_pipeline_failed_diagnostic()].to_vec() }
         else if !parse_errors.is_empty() { parse_errors }
         else { ms.diagnostics.clone() }
-    let explanation = if failed {
-        ExplanationResult {
-            containers: Vec.new<ContainerSummary>(),
-            diagnostics: diagnostics.clone(),
-            summary: ModelSummary { container_count: 0, module_count: 0, entity_count: 0, property_count: 0, method_count: 0, api_count: 0 },
-        }
+    let explanation = if pipeline_failed || !parse_errors.is_empty() {
+        engine_empty_explanation(diagnostics.clone())
     } else {
         engine_explain_space(ms, ms.diagnostics.clone())
     }
@@ -768,40 +623,24 @@ pub fn ModelHikeEngine.list_types(e: ModelHikeEngine, move input: ModelInput) ->
 /// and produce `Customer@Custmer.id`).
 priv fn extract_unresolved_type_name(line_content: str) -> Option<str> {
     let trimmed = std.text.trim(line_content)
-    let bytes = std.bytes.of_str(trimmed)
-    let colon: u64 = trimmed.len()
-    for i in 0..trimmed.len() {
-        if bytes[i] == ':' { colon = i; break }
+    let colon = match std.text.find_byte_from(trimmed, 0, { b => b == ':' }) {
+        .Some(index) => index,
+        .None => return .None,
     }
-    if colon >= trimmed.len() { return .None }
-    let part = std.text.trim(fix_slice(trimmed, colon + 1, trimmed.len()))
-    let pb = std.bytes.of_str(part)
-    let stop: u64 = part.len()
-    for i in 0..part.len() {
-        let c = pb[i]
-        if c == '[' || c == '(' { stop = i; break }
+    let part = std.text.trim(trimmed[colon + 1..trimmed.len()].clone())
+    let stop = std.text.find_byte_from(part, 0, { b => b == '[' || b == '(' }) ?? part.len()
+    let type_part = std.text.trim(part[0..stop].clone())
+    let at = try { std.text.rfind(type_part, "@")? } catch {
+        std.NotFound { .. } => type_part.len(),
     }
-    let type_part = std.text.trim(fix_slice(part, 0, stop))
-    let tb = std.bytes.of_str(type_part)
-    let at: Option<u64> = .None
-    for i in 0..type_part.len() {
-        if tb[i] == '@' { at = .Some(i) }
+    let target_part = if at < type_part.len() {
+        std.text.trim(type_part[at + 1..type_part.len()].clone())
+    } else {
+        type_part.clone()
     }
-    let target_part = if at is .Some(a) { std.text.trim(fix_slice(type_part, a + 1, type_part.len())) } else { type_part.clone() }
-    let rb = std.bytes.of_str(target_part)
-    let target_stop: u64 = target_part.len()
-    for i in 0..target_part.len() {
-        if rb[i] == '.' { target_stop = i; break }
-    }
-    let out = std.text.trim(fix_slice(target_part, 0, target_stop))
+    let target_stop = std.text.find_byte_from(target_part, 0, { b => b == '.' }) ?? target_part.len()
+    let out = std.text.trim(target_part[0..target_stop].clone())
     if out.is_empty() { .None } else { .Some(out) }
-}
-
-priv fn fix_slice(s: str, from: u64, to: u64) -> str {
-    let out = std.text.Builder.new()
-    let end = if to > s.len() { s.len() } else { to }
-    if from < end { out.push_str_range(s, from, end - from) }
-    out.finish()
 }
 
 priv struct PendingFix {
@@ -821,34 +660,37 @@ priv enum PendingFixKind {
 /// Collects fixable vs unfixable diagnostics:
 /// `W301` resolves via the first `didYouMean` replacement (or single-option
 /// `availableOptions` fallback), `E618` inserts a blank line.
+priv fn engine_pick_replacement(suggestions: [modelhike.DiagnosticSuggestion]) -> Option<str> {
+    for suggestion in suggestions {
+        if suggestion.kind == modelhike.SuggestionKind.DidYouMean {
+            if suggestion.replacement is .Some(replacement) { return .Some(replacement.clone()) }
+            if suggestion.options.len() > 0 { return .Some(suggestion.options[0].clone()) }
+            break
+        }
+    }
+    for suggestion in suggestions {
+        if suggestion.kind == modelhike.SuggestionKind.AvailableOptions && suggestion.options.len() == 1 {
+            return .Some(suggestion.options[0].clone())
+        }
+    }
+    .None
+}
+
 priv fn engine_collect_fixes(diagnostics: [modelhike.Diagnostic]) -> (Vec<PendingFix>, Vec<modelhike.Diagnostic>) {
     let fixes = Vec.new<PendingFix>()
     let unfixable = Vec.new<modelhike.Diagnostic>()
     for diagnostic in diagnostics {
-        if !(diagnostic.code is .Some(_)) || diagnostic.source is .None {
+        let code = if diagnostic.code is .Some(c) { c.clone() } else {
             unfixable.push(diagnostic.clone())
             continue
         }
-        let code = if diagnostic.code is .Some(c) { c.clone() } else { "" }
-        let span = if diagnostic.source is .Some(s) { s.clone() } else { continue }
+        let span = if diagnostic.source is .Some(s) { s.clone() } else {
+            unfixable.push(diagnostic.clone())
+            continue
+        }
         if code == "W301" {
             if extract_unresolved_type_name(span.line_content) is .Some(unresolved) {
-                let replacement = Option<str>.None
-                for suggestion in diagnostic.suggestions {
-                    if suggestion.kind == modelhike.SuggestionKind.DidYouMean {
-                        replacement = if suggestion.replacement is .Some(r) { .Some(r.clone()) } else if suggestion.options.len() > 0 { .Some(suggestion.options[0].clone()) } else { .None }
-                        break
-                    }
-                }
-                if replacement is .None {
-                    for suggestion in diagnostic.suggestions {
-                        if suggestion.kind == modelhike.SuggestionKind.AvailableOptions && suggestion.options.len() == 1 {
-                            replacement = .Some(suggestion.options[0].clone())
-                            break
-                        }
-                    }
-                }
-                if replacement is .Some(resolved) {
+                if engine_pick_replacement(diagnostic.suggestions) is .Some(resolved) {
                     fixes.push(PendingFix {
                         line_no: span.line,
                         action: FixAction { action: "Replaced '${unresolved}' with '${resolved}'", code: "W301", line: span.line, message: diagnostic.message.clone() },
@@ -889,11 +731,10 @@ priv fn engine_apply_fixes(fixes: [PendingFix], content: str) -> (str, Vec<FixAc
     for line in std.text.split(content, "\n") { lines.push(line.clone()) }
     let applied = Vec.new<FixAction>()
     // group line numbers, sorted descending
-    let line_nos = Vec.new<u64>()
-    for fix in fixes {
-        if !line_nos.contains(fix.line_no) { line_nos.push(fix.line_no) }
-    }
-    line_nos.sort_by(|a: u64, b: u64| -> std.Ordering { b.cmp(a) })
+    let line_nos = [fix.line_no for fix in fixes]
+    line_nos.sort_u64()
+    line_nos.dedup()
+    line_nos.reverse()
     for line_no in line_nos {
         let line_index = line_no - 1
         if line_no == 0 || line_index > lines.len() { continue }
@@ -911,14 +752,13 @@ priv fn engine_apply_fixes(fixes: [PendingFix], content: str) -> (str, Vec<FixAc
             } else if fix.kind is .InsertBlankLine {
                 let prev_blank = line_index > 0 && std.text.trim(lines[line_index - 1]).is_empty()
                 if !prev_blank && line_index <= lines.len() {
-                    let rebuilt = Vec.new<str>()
-                    for i in 0..lines.len() {
-                        if i == line_index { rebuilt.push("") }
-                        rebuilt.push(lines[i].clone())
+                    let inserted = try {
+                        lines.insert(line_index, "")?
+                        true
+                    } catch {
+                        std.NotFound { .. } => false,
                     }
-                    if line_index >= lines.len() { rebuilt.push("") }
-                    lines = move rebuilt
-                    applied.push(fix.action.clone())
+                    if inserted { applied.push(fix.action.clone()) }
                 }
             }
         }
@@ -941,22 +781,14 @@ pub fn ModelHikeEngine.fix(e: ModelHikeEngine, move input: ModelInput, codes: Ve
     let original = match input {
         .Content(content) => content.clone(),
         .File(path) => std.sys.Fs.read_text(path)?,
-        .Directory(path) => "",
+        .Directory(_) => "",
     }
-    let loaded = input.resolve()?
-    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
-    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+    let (ms, loaded, _) = engine_parse_input(move input)?
     let all_diagnostics = if engine_pipeline_failed(ms) { [engine_pipeline_failed_diagnostic()].to_vec() } else { engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded)) }
-    let filtered = Vec.new<modelhike.Diagnostic>()
-    for diagnostic in all_diagnostics {
-        let selected = if codes.is_empty() {
-            true
-        } else if diagnostic.code is .Some(code) {
-            engine_contains(codes, code)
-        } else {
-            false
-        }
-        if selected { filtered.push(diagnostic.clone()) }
+    let filtered: Vec<modelhike.Diagnostic> = if codes.is_empty() {
+        all_diagnostics.clone()
+    } else {
+        [diagnostic.clone() for diagnostic in all_diagnostics if diagnostic.code is .Some(code) && codes.contains(code)]
     }
     let (pending, unfixable) = engine_collect_fixes(filtered)
     let (modified, applied) = engine_apply_fixes(pending, original)
@@ -983,35 +815,8 @@ priv fn engine_check(name: str, pass: bool, pass_detail: str, fail_detail: str, 
     }
 }
 
-priv fn preflight_join(names: [str]) -> str {
-    let out = std.text.Builder.new()
-    let i: u64 = 0
-    for name in names {
-        if i > 0 { out.push_str(", ") }
-        out.push_str(name)
-        i += 1
-    }
-    out.finish()
-}
-
-priv fn preflight_contains(haystack: [str], needle: str) -> bool {
-    for x in haystack { if x == needle { return true } }
-    false
-}
-
-priv fn preflight_line_all_equals(line: str) -> bool {
-    if line.is_empty() { return false }
-    let bytes = std.bytes.of_str(line)
-    for i in 0..line.len() {
-        if bytes[i] != '=' { return false }
-    }
-    true
-}
-
-priv fn preflight_map(containers: Vec<ContainerSummary>) -> Vec<str> {
-    let out = Vec.new<str>()
-    for c in containers { out.push(c.display_name.clone()) }
-    out
+priv fn preflight_line_is_rule(line: str, min_len: u64) -> bool {
+    line.len() >= min_len && std.text.count(line, "=") == line.len()
 }
 
 priv fn preflight_has_error(diagnostics: [modelhike.Diagnostic]) -> bool {
@@ -1028,39 +833,28 @@ priv fn preflight_has_code(diagnostics: [modelhike.Diagnostic], needle: str) -> 
     false
 }
 
-priv fn preflight_tag_upsert(mut tags: Vec<(str, str)>, name: str, blueprint: str) {
-    for entry in mut tags {
-        if entry.0 == name {
-            entry.1 = blueprint.clone()
-            return
-        }
-    }
-    tags.push((name.clone(), blueprint.clone()))
-}
-
 /// Parses valid inline container-header `#blueprint(name)` tags from raw
 /// model text, mapping the metadata-normalized container name to the blueprint
 /// name. Container headers use the same `ParserUtil.parse_name_metadata`
 /// interpretation as the DSL parser, so tags, attributes, quoted names, and
 /// inline descriptions do not become part of the scanned container name.
-priv fn preflight_parse_blueprint_tags(content: str) -> Vec<(str, str)> {
-    let result = Vec.new<(str, str)>()
+priv fn preflight_collect_blueprint_tags(content: str, mut tagged: Map<str, str>) {
     let lines = std.text.split(content, "\n")
     let i: u64 = 0
     while i < lines.len() {
         let line = std.text.trim(lines[i])
-        if preflight_line_all_equals(line) && line.len() >= 3 {
+        if preflight_line_is_rule(line, 3) {
             let name_index = i + 1
             if name_index < lines.len() {
                 let header = std.text.trim(lines[name_index])
                 let fence_index = name_index + 1
                 if fence_index < lines.len() {
                     let fence = std.text.trim(lines[fence_index])
-                    if preflight_line_all_equals(fence) && fence.len() >= 4 {
+                    if preflight_line_is_rule(fence, 4) {
                         if modelhike.ParserUtil.parse_name_metadata(header) is .Some(meta) {
                             for tag in meta.tags {
                                 if std.text.lower(tag.name) == "blueprint" && tag.arg is .Some(bp) && !bp.is_empty() {
-                                    preflight_tag_upsert(mut result, meta.name, bp)
+                                    tagged.insert(meta.name.clone(), bp.clone())
                                 }
                             }
                         }
@@ -1072,7 +866,6 @@ priv fn preflight_parse_blueprint_tags(content: str) -> Vec<(str, str)> {
         }
         i += 1
     }
-    result
 }
 
 /// Resolves input through the same loader used by validation and returns the
@@ -1080,26 +873,11 @@ priv fn preflight_parse_blueprint_tags(content: str) -> Vec<(str, str)> {
 /// file. Resolution failures are deliberately empty here; validation reports
 /// the authoritative diagnostic for the same input.
 priv fn preflight_model_contents(input: ModelInput) -> Vec<str> needs { std.sys.Fs } {
-    let contents = Vec.new<str>()
-    let loaded = try {
-        Option<modelhike.LoadedInput>.Some(input.resolve()?)
-    } catch {
-        std.sys.IoError { .. } => Option<modelhike.LoadedInput>.None,
-        std.Malformed { .. } => Option<modelhike.LoadedInput>.None,
-    }
+    let loaded = try { input.resolve()? }.ok()
     if loaded is .Some(loaded_input) {
-        for file in loaded_input.domain_files {
-            contents.push(file.content.clone())
-        }
+        return [file.content.clone() for file in loaded_input.domain_files]
     }
-    contents
-}
-
-priv fn preflight_tag_lookup(tags: [(str, str)], name: str) -> Option<str> {
-    for entry in tags {
-        if entry.0 == name { return .Some(entry.1.clone()) }
-    }
-    .None
+    Vec.new<str>()
 }
 
 pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>) -> PreflightResult needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
@@ -1107,26 +885,11 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
     let validation = e.validate(input.clone())?
     let checks = Vec.new<PreflightCheck>()
     let has_syntax_errors = preflight_has_error(validation.diagnostics)
-    checks.push(PreflightCheck {
-        name: "syntax_valid",
-        status: if has_syntax_errors { "fail" } else { "pass" },
-        detail: if has_syntax_errors { "Model has parse/syntax errors" } else { "Model parses successfully" },
-        fix_hint: if has_syntax_errors { "Fix syntax errors shown in diagnostics" } else { "" },
-    })
+    checks.push(engine_check("syntax_valid", !has_syntax_errors, "Model parses successfully", "Model has parse/syntax errors", "Fix syntax errors shown in diagnostics"))
     let has_unresolved_types = preflight_has_code(validation.diagnostics, "W301")
-    checks.push(PreflightCheck {
-        name: "types_resolved",
-        status: if has_unresolved_types { "fail" } else { "pass" },
-        detail: if has_unresolved_types { "Unresolved type references (W301)" } else { "All types resolved" },
-        fix_hint: if has_unresolved_types { "Use `fix` command or `list-types` to see available types" } else { "" },
-    })
+    checks.push(engine_check("types_resolved", !has_unresolved_types, "All types resolved", "Unresolved type references (W301)", "Use `fix` command or `list-types` to see available types"))
     let has_unresolved_refs = preflight_has_code(validation.diagnostics, "W302")
-    checks.push(PreflightCheck {
-        name: "references_resolved",
-        status: if has_unresolved_refs { "fail" } else { "pass" },
-        detail: if has_unresolved_refs { "Unresolved constraint references (W302)" } else { "All constraints resolved" },
-        fix_hint: if has_unresolved_refs { "Review constraint expressions (@...) in model" } else { "" },
-    })
+    checks.push(engine_check("references_resolved", !has_unresolved_refs, "All constraints resolved", "Unresolved constraint references (W302)", "Review constraint expressions (@...) in model"))
     let has_duplicates = preflight_has_code(validation.diagnostics, "W304") || preflight_has_code(validation.diagnostics, "W305") || preflight_has_code(validation.diagnostics, "W306")
     checks.push(PreflightCheck {
         name: "no_duplicates",
@@ -1135,28 +898,22 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
         fix_hint: if has_duplicates { "Review and resolve duplicate names in entities" } else { "" },
     })
     let has_unresolved_modules = preflight_has_code(validation.diagnostics, "W303")
-    checks.push(PreflightCheck {
-        name: "modules_resolved",
-        status: if has_unresolved_modules { "fail" } else { "pass" },
-        detail: if has_unresolved_modules { "Unresolved module references (W303)" } else { "All module references resolved" },
-        fix_hint: if has_unresolved_modules { "Check `+ ModuleName` references match defined modules" } else { "" },
-    })
+    checks.push(engine_check("modules_resolved", !has_unresolved_modules, "All module references resolved", "Unresolved module references (W303)", "Check `+ ModuleName` references match defined modules"))
     let blueprint_listing = e.list_blueprints()?
-    let available = Vec.new<str>()
-    for bp in blueprint_listing.blueprints { available.push(bp.name.clone()) }
+    let available = [bp.name.clone() for bp in blueprint_listing.blueprints]
     checks.push(PreflightCheck {
         name: "blueprints_available",
         status: if available.len() > 0 { "pass" } else { "warn" },
-        detail: if available.is_empty() { "No blueprints available" } else { "Blueprints available: ${preflight_join(available)}" },
+        detail: if available.is_empty() { "No blueprints available" } else { "Blueprints available: ${std.text.join(available, ", ")}" },
         fix_hint: if available.is_empty() { "Install blueprints or use --blueprints flag" } else { "" },
     })
     if blueprint is .Some(override_blueprint) {
-        let is_valid = preflight_contains(available, override_blueprint)
+        let is_valid = available.contains(override_blueprint)
         checks.push(PreflightCheck {
             name: "blueprints_assigned",
             status: if is_valid { "pass" } else { "fail" },
             detail: if is_valid { "Blueprint override '${override_blueprint}' is valid" } else { "Blueprint '${override_blueprint}' not found in available blueprints" },
-            fix_hint: if is_valid { "" } else { "Available: ${preflight_join(available)}" },
+            fix_hint: if is_valid { "" } else { "Available: ${std.text.join(available, ", ")}" },
         })
     } else {
         // `explain` returns empty containers whenever loading throws, so
@@ -1164,8 +921,7 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
         let container_names = if preflight_has_error(validation.diagnostics) {
             Vec.new<str>()
         } else {
-            let explanation = e.explain(input.clone())?
-            preflight_map(explanation.containers)
+            [c.display_name.clone() for c in e.explain(input.clone())?.containers]
         }
         if container_names.is_empty() {
             checks.push(PreflightCheck {
@@ -1175,33 +931,31 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
                 fix_hint: "Define at least one container using === ContainerName ====",
             })
         } else {
-            let tagged = Vec.new<(str, str)>()
+            let tagged = Map.new<str, str>()
             for content in model_contents {
-                for entry in preflight_parse_blueprint_tags(content) {
-                    preflight_tag_upsert(mut tagged, entry.0, entry.1)
-                }
+                preflight_collect_blueprint_tags(content, mut tagged)
             }
             let untagged = Vec.new<str>()
             for name in container_names {
-                if preflight_tag_lookup(tagged, name) is .None { untagged.push(name.clone()) }
+                if tagged.lookup(name) is .None { untagged.push(name.clone()) }
             }
             if untagged.is_empty() {
                 let details = Vec.new<str>()
                 for name in container_names {
-                    if preflight_tag_lookup(tagged, name) is .Some(bp) {
+                    if tagged.lookup(name) is .Some(bp) {
                         details.push("${name} → ${bp}")
                     }
                 }
                 let invalid = Vec.new<str>()
-                for entry in tagged {
-                    if !preflight_contains(available, entry.1) && !invalid.contains(entry.1) { invalid.push(entry.1.clone()) }
+                for entry in tagged.entries() {
+                    if !available.contains(entry.1) && !invalid.contains(entry.1) { invalid.push(entry.1.clone()) }
                 }
                 if !invalid.is_empty() {
                     checks.push(PreflightCheck {
                         name: "blueprints_assigned",
                         status: "fail",
-                        detail: "Unknown blueprint(s): ${preflight_join(invalid)}. Assigned: ${std.text.join(details, "; ")}",
-                        fix_hint: "Available: ${preflight_join(available)}",
+                        detail: "Unknown blueprint(s): ${std.text.join(invalid, ", ")}. Assigned: ${std.text.join(details, "; ")}",
+                        fix_hint: "Available: ${std.text.join(available, ", ")}",
                     })
                 } else {
                     checks.push(PreflightCheck {
@@ -1215,18 +969,14 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
                 checks.push(PreflightCheck {
                     name: "blueprints_assigned",
                     status: "fail",
-                    detail: "Containers missing #blueprint(...) tag: ${preflight_join(untagged)}",
+                    detail: "Containers missing #blueprint(...) tag: ${std.text.join(untagged, ", ")}",
                     fix_hint: "Add #blueprint(name) inside each container block, or use --blueprint flag",
                 })
             }
         }
     }
-    let any_fail = false
-    let any_warn = false
-    for check in checks {
-        if check.status == "fail" { any_fail = true }
-        if check.status == "warn" { any_warn = true }
-    }
+    let any_fail = checks.any { check => check.status == "fail" }
+    let any_warn = checks.any { check => check.status == "warn" }
     let recommendation = if any_fail {
         "Fix failing checks before generation"
     } else if any_warn {
@@ -1238,27 +988,14 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
 }
 
 pub fn ModelHikeEngine.list_blueprints(e: ModelHikeEngine) -> BlueprintListResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let infos = Vec.new<BlueprintInfo>()
     let known_names = engine_blueprint_names(e)
-    for name in known_names {
-        infos.push(BlueprintInfo.new(name))
-    }
-    let overlay = if e.blueprints_path is .Some(path) && path != "" {
-        Option<str>.Some(path.clone())
-    } else if std.sys.Env.var("MODELHIKE_BLUEPRINTS") is .Some(env_path) && env_path != "" {
-        Option<str>.Some(env_path)
-    } else {
-        Option<str>.None
-    }
-    if overlay is .Some(path) {
+    let infos = [BlueprintInfo.new(name) for name in known_names]
+    if engine_overlay_path(e) is .Some(path) {
         if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir {
-            let entries = std.sys.Fs.list(path)?
-            for entry in entries {
-                if entry.kind == std.sys.FileKind.Dir {
-                    if !engine_contains(known_names, entry.name) {
-                        known_names.push(entry.name.clone())
-                        infos.push(BlueprintInfo.new(entry.name))
-                    }
+            for entry in std.sys.Fs.list(path)? {
+                if entry.kind == std.sys.FileKind.Dir && !known_names.contains(entry.name) {
+                    known_names.push(entry.name.clone())
+                    infos.push(BlueprintInfo.new(entry.name))
                 }
             }
         }
@@ -1272,8 +1009,8 @@ pub fn ModelHikeEngine.dsl_schema_markdown(_e: ModelHikeEngine) -> DslMarkdownSc
 }
 
 priv fn engine_overlay_path(e: ModelHikeEngine) -> Option<str> needs { std.sys.Env } {
-    if e.blueprints_path is .Some(path) && path != "" { return .Some(path.clone()) }
-    if std.sys.Env.var("MODELHIKE_BLUEPRINTS") is .Some(path) && path != "" { return .Some(path) }
+    if e.blueprints_path is .Some(path) && !path.is_empty() { return .Some(path.clone()) }
+    if std.sys.Env.var_non_empty("MODELHIKE_BLUEPRINTS") is .Some(path) { return .Some(path) }
     .None
 }
 
@@ -1299,9 +1036,10 @@ priv fn engine_bundle_named(e: ModelHikeEngine, name: str) -> Option<modelhike.B
 }
 
 priv fn engine_find_container(ms: modelhike.ModelSpace, wanted: str) -> Option<modelhike.ContainerId> {
+    let wanted_norm = engine_normalize_name(wanted)
     for i in 0..ms.containers.len() {
         let container = ms.containers[i]
-        if container.name == wanted || container.givenname == wanted || engine_normalize_name(container.name) == engine_normalize_name(wanted) || engine_normalize_name(container.givenname) == engine_normalize_name(wanted) {
+        if container.name == wanted || container.givenname == wanted || engine_normalize_name(container.name) == wanted_norm || engine_normalize_name(container.givenname) == wanted_norm {
             return .Some(modelhike.ContainerId.new(i))
         }
     }
@@ -1309,11 +1047,10 @@ priv fn engine_find_container(ms: modelhike.ModelSpace, wanted: str) -> Option<m
 }
 
 priv fn engine_selected_containers(ms: modelhike.ModelSpace, names: [str]) -> Vec<modelhike.ContainerId> {
-    let out = Vec.new<modelhike.ContainerId>()
     if names.is_empty() {
-        for i in 0..ms.containers.len() { out.push(modelhike.ContainerId.new(i)) }
-        return out
+        return [modelhike.ContainerId.new(i) for i in 0..ms.containers.len()]
     }
+    let out = Vec.new<modelhike.ContainerId>()
     for name in names {
         if engine_find_container(ms, name) is .Some(id) { out.push(id) }
     }
@@ -1321,8 +1058,8 @@ priv fn engine_selected_containers(ms: modelhike.ModelSpace, names: [str]) -> Ve
 }
 
 priv fn engine_merge_plan(move base: modelhike.ArtifactPlan, move addition: modelhike.ArtifactPlan) -> modelhike.ArtifactPlan {
-    for i in 0..addition.artifacts.len() { base.artifacts.push(addition.artifacts[i].clone()) }
-    for i in 0..addition.diagnostics.len() { base.diagnostics.push(addition.diagnostics[i].clone()) }
+    base.artifacts.append_cloned(addition.artifacts)
+    base.diagnostics.append_cloned(addition.diagnostics)
     base.aborted = base.aborted || addition.aborted
     base
 }
@@ -1334,16 +1071,17 @@ priv fn engine_merge_plan(move base: modelhike.ArtifactPlan, move addition: mode
 /// resolved modules at all — either no `+ Module` members or none that
 /// resolve. A container with at least one resolved module keeps going and
 /// reports W303 for the unresolved members.
+priv fn engine_module_member_resolves(ms: modelhike.ModelSpace, member_name: str) -> bool {
+    let wanted = engine_normalize_name(member_name)
+    for module in ms.modules {
+        if module.level == 3 && (engine_normalize_name(module.name) == wanted || engine_normalize_name(module.givenname) == wanted) { return true }
+    }
+    false
+}
+
 priv fn engine_pipeline_failed(ms: modelhike.ModelSpace) -> bool {
     for container in ms.containers {
-        let resolved = false
-        for member in container.module_members {
-            let wanted = engine_normalize_name(member.name)
-            for module in ms.modules {
-                if module.level == 3 && (engine_normalize_name(module.name) == wanted || engine_normalize_name(module.givenname) == wanted) { resolved = true }
-            }
-        }
-        if !resolved { return true }
+        if !(container.module_members.any { member => engine_module_member_resolves(ms, member.name) }) { return true }
     }
     false
 }
@@ -1357,16 +1095,13 @@ priv fn engine_pipeline_failed_diagnostic() -> modelhike.Diagnostic {
 /// code, and message.
 pub fn engine_sort_diagnostics(move items: Vec<modelhike.Diagnostic>) -> Vec<modelhike.Diagnostic> {
     let out = Vec.new<modelhike.Diagnostic>()
-    let seen = Vec.new<str>()
-    for d in items {
+    let seen = Set.new<str>()
+    for d in move items {
         let file = if d.source is .Some(span) { span.file.clone() } else { "" }
         let line: u64 = if d.source is .Some(span) { span.line } else { 0 }
         let code = if d.code is .Some(c) { c.clone() } else { "" }
         let key = "${d.severity.as_str()}|${code}|${d.message}|${file}|${line}"
-        if !seen.contains(key) {
-            seen.push(move key)
-            out.push(d.clone())
-        }
+        if seen.insert(move key) { out.push(move d) }
     }
     out.sort_by(|a: modelhike.Diagnostic, b: modelhike.Diagnostic| -> std.Ordering {
         let ra = engine_severity_rank(a.severity)
@@ -1390,33 +1125,52 @@ priv fn engine_severity_rank(severity: modelhike.DiagnosticSeverity) -> u8 {
     }
 }
 
-priv fn engine_render_input(e: ModelHikeEngine, move input: ModelInput) -> (modelhike.ModelSpace, Vec<modelhike.Diagnostic>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let loaded = input.resolve()?
-    let parsed = modelhike.ModelFileParser.parse_loaded(loaded.clone())
-    let ms = modelhike.PassDownAndProcessAnnotationsPass.run(move modelhike.HydrateModelsPass.hydrate(move parsed))
+priv fn engine_render_input(move input: ModelInput) -> (modelhike.ModelSpace, Vec<modelhike.Diagnostic>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (ms, loaded, _) = engine_parse_input(move input)?
     if engine_pipeline_failed(ms) { return (ms, [engine_pipeline_failed_diagnostic()].to_vec()) }
     let diagnostics = engine_sort_diagnostics(modelhike.ValidateModelsPass.validate(ms, move loaded))
     (ms, diagnostics)
 }
 
 priv fn engine_resolve_output_root(path: str) -> Option<str> needs { std.sys.Fs } {
-    try {
-        .Some(std.sys.Fs.resolve(path)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
+    try { std.sys.Fs.resolve(path)? }.ok()
+}
+
+priv fn engine_generation_error(move diagnostics: Vec<modelhike.Diagnostic>, persist: bool, output_path: Option<str>) -> GenerationResult {
+    GenerationResult {
+        files: Vec.new<GeneratedFile>(),
+        tree: "",
+        diagnostics: move diagnostics,
+        persisted: false,
+        output_directory: if persist { output_path } else { .None },
     }
 }
 
 priv fn engine_target_error_result(message: str, persist: bool, output_path: Option<str>) -> GenerationResult {
-    let diagnostics = Vec.new<modelhike.Diagnostic>()
-    diagnostics.push(modelhike.Diagnostic.new(.Error, .None, message, .None, Vec.new<modelhike.DiagnosticSuggestion>()))
-    GenerationResult {
-        files: Vec.new<GeneratedFile>(),
-        tree: "",
-        diagnostics,
-        persisted: false,
-        output_directory: if persist { output_path.clone() } else { .None },
+    let diagnostics = [modelhike.Diagnostic.new(.Error, .None, message, .None, Vec.new<modelhike.DiagnosticSuggestion>())].to_vec()
+    engine_generation_error(diagnostics, persist, output_path)
+}
+
+priv fn engine_has_errors(diagnostics: [modelhike.Diagnostic]) -> bool {
+    for diagnostic in diagnostics {
+        if diagnostic.severity is .Error { return true }
     }
+    false
+}
+
+priv fn engine_publish_plan(mut plan: modelhike.ArtifactPlan, requested: str, resolve: bool) -> Option<str> needs { std.sys.Fs } {
+    let publisher = modelhike.Publisher.new(requested, false)
+    let publish_failed = try {
+        let _ = publisher.publish(plan)?
+        false
+    } catch {
+        modelhike.PublishError.InvalidPath(_) | modelhike.PublishError.IoFailure(_) => true,
+    }
+    if publish_failed {
+        plan.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Generation output could not be persisted safely.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
+        plan.artifacts = Vec.new<modelhike.GeneratedArtifact>()
+    }
+    if resolve { engine_resolve_output_root(requested) } else { .Some(requested.clone()) }
 }
 
 pub fn ModelHikeEngine.generate_with_persist(e: ModelHikeEngine, move input: ModelInput, blueprint: Option<str>, containers: Vec<str>, system_views: Vec<str>, output_path: Option<str>, persist: bool) -> GenerationResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -1434,21 +1188,11 @@ pub fn ModelHikeEngine.generate_with_persist(e: ModelHikeEngine, move input: Mod
     if engine_empty_dir_path(input)? is .Some(path) {
         return engine_target_error_result("noModelFiles(\"${engine_absolutize(path)}\")", persist, output_path)
     }
-    let (ms, validation_diagnostics) = engine_render_input(e, move input)?
+    let (ms, validation_diagnostics) = engine_render_input(move input)?
     // Generation is never reached when the pipeline carries error-severity
     // diagnostics (the pipeline throws first), so the result has no files.
-    let has_errors = false
-    for diagnostic in validation_diagnostics {
-        if diagnostic.severity is .Error { has_errors = true }
-    }
-    if has_errors {
-        return GenerationResult {
-            files: Vec.new<GeneratedFile>(),
-            tree: "",
-            diagnostics: validation_diagnostics.clone(),
-            persisted: false,
-            output_directory: if persist { output_path.clone() } else { .None },
-        }
+    if engine_has_errors(validation_diagnostics) {
+        return engine_generation_error(validation_diagnostics.clone(), persist, output_path)
     }
     let selected = engine_selected_containers(ms, containers)
     let combined = modelhike.ArtifactPlan.new()
@@ -1475,7 +1219,7 @@ pub fn ModelHikeEngine.generate_with_persist(e: ModelHikeEngine, move input: Mod
             // carries the placeholder `App-State` identity with lineNo -1
             // (encoded via the u64-wrap sentinel).
             let available = engine_available_blueprint_names(e)?
-            let span = modelhike.SourceSpan { file: "App-State", start_byte: 0, end_byte: 0, line: 18446744073709551615, col: 0, line_content: "App-State", level: 0 }
+            let span = modelhike.SourceSpan { file: "App-State", start_byte: 0, end_byte: 0, line: std.u64.MAX, col: 0, line_content: "App-State", level: 0 }
             combined.diagnostics.push(modelhike.Diagnostic.new(
                 .Error,
                 .Some("E502"),
@@ -1485,35 +1229,15 @@ pub fn ModelHikeEngine.generate_with_persist(e: ModelHikeEngine, move input: Mod
             ))
         }
     }
-    for diagnostic in validation_diagnostics { combined.diagnostics.push(diagnostic.clone()) }
+    combined.diagnostics.append_cloned(validation_diagnostics)
     combined.diagnostics = engine_sort_diagnostics(combined.diagnostics.clone())
-    let outdir = Option<str>.None
-    if persist {
-        let requested = if output_path is .Some(x) { x.clone() } else { "modelhike-output" }
-        let publisher = modelhike.Publisher.new(requested, false)
-        let publish_failed = try {
-            let _ = publisher.publish(combined)?
-            false
-        } catch {
-            modelhike.PublishError.InvalidPath(_) | modelhike.PublishError.IoFailure(_) => true,
-        }
-        if publish_failed {
-            combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Generation output could not be persisted safely.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
-            // Nothing reached disk — do not report files as produced.
-            combined.artifacts = Vec.new<modelhike.GeneratedArtifact>()
-        }
-        outdir = engine_resolve_output_root(requested)
+    let outdir: Option<str> = if persist {
+        engine_publish_plan(mut combined, output_path ?? "modelhike-output", true)
+    } else {
+        Option<str>.None
     }
-    let has_errors = false
-    for d in combined.diagnostics { if d.severity is .Error { has_errors = true } }
-    if has_errors {
-        return GenerationResult {
-            files: Vec.new<GeneratedFile>(),
-            tree: "",
-            diagnostics: combined.diagnostics.clone(),
-            persisted: false,
-            output_directory: if persist { outdir } else { .None },
-        }
+    if engine_has_errors(combined.diagnostics) {
+        return engine_generation_error(combined.diagnostics.clone(), persist, outdir)
     }
     GenerationResult.from_plan(combined, persist, outdir)
 }
@@ -1537,7 +1261,7 @@ pub fn ModelHikeEngine.generate_inline(e: ModelHikeEngine, move input: ModelInpu
     if parsed_snapshot is .Some(early_snapshot) && !early_snapshot.to_asset_bundle().has_file("main.ss") {
         return engine_target_error_result("inlineBlueprintMissingMainScript", persist, output_path)
     }
-    let (ms, validation_diagnostics) = engine_render_input(e, move input)?
+    let (ms, validation_diagnostics) = engine_render_input(move input)?
     let combined = modelhike.ArtifactPlan.new()
     if parsed_snapshot is .Some(snapshot) {
         let selected = engine_selected_containers(ms, containers)
@@ -1555,34 +1279,15 @@ pub fn ModelHikeEngine.generate_inline(e: ModelHikeEngine, move input: ModelInpu
     } else {
         combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Inline blueprint JSON could not be parsed.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
     }
-    for diagnostic in validation_diagnostics { combined.diagnostics.push(diagnostic.clone()) }
+    combined.diagnostics.append_cloned(validation_diagnostics)
     combined.diagnostics = engine_sort_diagnostics(combined.diagnostics.clone())
-    let outdir = Option<str>.None
-    if persist {
-        let requested = if output_path is .Some(x) { x.clone() } else { "modelhike-output" }
-        let publisher = modelhike.Publisher.new(requested, false)
-        let publish_failed = try {
-            let _ = publisher.publish(combined)?
-            false
-        } catch {
-            modelhike.PublishError.InvalidPath(_) | modelhike.PublishError.IoFailure(_) => true,
-        }
-        if publish_failed {
-            combined.diagnostics.push(modelhike.Diagnostic.new(.Error, .None, "Generation output could not be persisted safely.", .None, Vec.new<modelhike.DiagnosticSuggestion>()))
-            combined.artifacts = Vec.new<modelhike.GeneratedArtifact>()
-        }
-        outdir = .Some(requested)
+    let outdir: Option<str> = if persist {
+        engine_publish_plan(mut combined, output_path ?? "modelhike-output", false)
+    } else {
+        Option<str>.None
     }
-    let has_errors = false
-    for d in combined.diagnostics { if d.severity is .Error { has_errors = true } }
-    if has_errors {
-        return GenerationResult {
-            files: Vec.new<GeneratedFile>(),
-            tree: "",
-            diagnostics: combined.diagnostics.clone(),
-            persisted: false,
-            output_directory: if persist { outdir } else { .None },
-        }
+    if engine_has_errors(combined.diagnostics) {
+        return engine_generation_error(combined.diagnostics.clone(), persist, outdir)
     }
     GenerationResult.from_plan(combined, persist, outdir)
 }

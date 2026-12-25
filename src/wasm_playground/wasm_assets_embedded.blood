@@ -610,18 +610,11 @@ pub fn wasm_playground_wasm_base64() -> str {
 
 pub fn wasm_playground_wasm_bytes() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var_non_empty("MODELHIKE_WASM") is .Some(path) {
-        let read = try {
-            Option<Vec<u8>>.Some(std.sys.Fs.read_os(std.path.OsPath.from_str(path))?)
-        } catch {
-            std.sys.IoError { .. } => .None,
-        }
-        if read is .Some(bytes) { return bytes }
+        if try { std.sys.Fs.read(path)? }.ok() is .Some(bytes) { return bytes }
     }
-    let buf: buf<u8> = std.buf.new<u8>()
-    let decoded = try {
-        std.enc.base64_decode(std.bytes.of_str(wasm_playground_wasm_base64()), std.enc.Base64.Standard, mut buf)?
+    try {
+        std.enc.base64_decode_vec(std.bytes.of_str(wasm_playground_wasm_base64()), std.enc.Base64.Standard)?
     } catch {
-        std.Malformed { .. } => 0u64,
+        std.Malformed { .. } => Vec.new<u8>(),
     }
-    std.buf.slice_u8(buf, 0u64, decoded).to_vec()
 }

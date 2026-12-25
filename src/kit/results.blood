@@ -1,82 +1,25 @@
 namespace modelhike_cli
 
-
-priv fn result_drop_last(s: str) -> str {
-    if s.is_empty() { return "" }
-    let out = std.text.Builder.new()
-    out.push_str_range(s, 0, s.len() - 1)
-    out.finish()
-}
-
-priv fn result_json_str_array(items: [str]) -> modelhike.JsonValue {
-    let out = Vec.new<modelhike.JsonValue>()
-    for item in items { out.push(.Str(item.clone())) }
-    .Array(out)
-}
-
-priv fn result_severity_name(severity: modelhike.DiagnosticSeverity) -> str {
-    match severity {
-        .Error => "error",
-        .Warning => "warning",
-        .Info => "info",
-        .Hint => "hint",
-    }
-}
-
-priv fn result_suggestion_kind(kind: modelhike.SuggestionKind) -> str {
-    match kind {
-        .DidYouMean => "didYouMean",
-        .AvailableOptions => "availableOptions",
-        .Note => "note",
-    }
-}
-
-pub fn result_suggestion_json(s: modelhike.DiagnosticSuggestion) -> modelhike.JsonValue {
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("kind", .Str(result_suggestion_kind(s.kind))))
-    fields.push(modelhike.JsonField.new("message", .Str(s.message.clone())))
-    fields.push(modelhike.JsonField.new("options", result_json_str_array(s.options)))
-    if s.replacement is .Some(replacement) {
-        fields.push(modelhike.JsonField.new("replacement", .Str(replacement.clone())))
-    }
-    .Object(fields)
-}
-
-pub fn result_diagnostic_json(d: modelhike.Diagnostic) -> modelhike.JsonValue {
-    let fields = Vec.new<modelhike.JsonField>()
-    if d.code is .Some(code) { fields.push(modelhike.JsonField.new("code", .Str(code.clone()))) }
-    fields.push(modelhike.JsonField.new("message", .Str(d.message.clone())))
-    fields.push(modelhike.JsonField.new("severity", .Str(result_severity_name(d.severity))))
-    if d.source is .Some(span) {
-        fields.push(modelhike.JsonField.new("source", .Object([
-            modelhike.JsonField.new("fileIdentifier", .Str(span.file.clone())),
-            modelhike.JsonField.new("level", .Int(span.level.to_i64())),
-            modelhike.JsonField.new("lineContent", .Str(span.line_content.clone())),
-            modelhike.JsonField.new("lineNo", .Int(span.line.to_i64())),
-        ])))
-    }
-    let suggestions = Vec.new<modelhike.JsonValue>()
-    for suggestion in d.suggestions { suggestions.push(result_suggestion_json(suggestion)) }
-    fields.push(modelhike.JsonField.new("suggestions", .Array(suggestions)))
-    .Object(fields)
-}
-
-pub fn result_diagnostics_json(items: [modelhike.Diagnostic]) -> modelhike.JsonValue {
-    let out = Vec.new<modelhike.JsonValue>()
-    for item in items { out.push(result_diagnostic_json(item)) }
-    .Array(out)
-}
-
-@derive(Copy)
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct DiagnosticCounts {
     pub errors: u64,
     pub warnings: u64,
     pub infos: u64,
     pub hints: u64,
+    pub total: u64,
+    pub highest_severity: Option<str>,
 }
 
 pub fn DiagnosticCounts.of(items: [modelhike.Diagnostic]) -> DiagnosticCounts {
-    let c = DiagnosticCounts { errors: 0, warnings: 0, infos: 0, hints: 0 }
+    let c = DiagnosticCounts {
+        errors: 0,
+        warnings: 0,
+        infos: 0,
+        hints: 0,
+        total: items.len(),
+        highest_severity: .None,
+    }
     for item in items {
         match item.severity {
             .Error => c.errors += 1,
@@ -85,39 +28,31 @@ pub fn DiagnosticCounts.of(items: [modelhike.Diagnostic]) -> DiagnosticCounts {
             .Hint => c.hints += 1,
         }
     }
+    c.highest_severity = if c.errors > 0 {
+        .Some("error")
+    } else if c.warnings > 0 {
+        .Some("warning")
+    } else if c.infos > 0 {
+        .Some("info")
+    } else if c.hints > 0 {
+        .Some("hint")
+    } else {
+        .None
+    }
     c
 }
 
-pub fn DiagnosticCounts.to_json(c: DiagnosticCounts, include_highest: bool) -> modelhike.JsonValue {
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("errors", .Int(c.errors.to_i64())))
-    if include_highest {
-        let highest = if c.errors > 0 { "error" } else if c.warnings > 0 { "warning" } else if c.infos > 0 { "info" } else { "hint" }
-        fields.push(modelhike.JsonField.new("highestSeverity", .Str(highest.clone())))
-    }
-    fields.push(modelhike.JsonField.new("hints", .Int(c.hints.to_i64())))
-    fields.push(modelhike.JsonField.new("infos", .Int(c.infos.to_i64())))
-    fields.push(modelhike.JsonField.new("total", .Int((c.errors + c.warnings + c.infos + c.hints).to_i64())))
-    fields.push(modelhike.JsonField.new("warnings", .Int(c.warnings.to_i64())))
-    .Object(fields)
-}
-
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ValidationResult {
     pub valid: bool,
     pub diagnostics: Vec<modelhike.Diagnostic>,
+    pub summary: DiagnosticCounts,
 }
 
 pub fn ValidationResult.new(valid: bool, move diagnostics: Vec<modelhike.Diagnostic>) -> ValidationResult {
-    ValidationResult { valid, diagnostics: move diagnostics }
-}
-
-pub fn ValidationResult.to_json_wire(r: ValidationResult) -> modelhike.JsonValue {
-    let counts = DiagnosticCounts.of(r.diagnostics)
-    .Object([
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)),
-        modelhike.JsonField.new("summary", counts.to_json(!r.diagnostics.is_empty())),
-        modelhike.JsonField.new("valid", .Bool(r.valid)),
-    ])
+    let summary = DiagnosticCounts.of(diagnostics)
+    ValidationResult { valid, diagnostics: move diagnostics, summary }
 }
 
 priv fn result_severity_icon(severity: modelhike.DiagnosticSeverity) -> str {
@@ -132,25 +67,24 @@ priv fn result_severity_icon(severity: modelhike.DiagnosticSeverity) -> str {
 /// Human diagnostics formatting:
 /// `- ICON [CODE] message (file:line)` per diagnostic.
 pub fn result_format_diagnostic_lines(diagnostics: [modelhike.Diagnostic]) -> str {
-    let out = std.text.Builder.new()
+    let out = ""
     for d in diagnostics {
-        out.push_str("\n- ${result_severity_icon(d.severity)} ")
-        if d.code is .Some(code) { out.push_str("[${code}] ") }
-        out.push_str(d.message)
+        out.push("\n- ${result_severity_icon(d.severity)} ")
+        if d.code is .Some(code) { out.push("[${code}] ") }
+        out.push(d.message)
         if d.source is .Some(source) {
-            if source.line == 18446744073709551615 {
-                out.push_str(" (${source.file}:-1)")
+            if source.line == std.u64.MAX {
+                out.push(" (${source.file}:-1)")
             } else {
-                out.push_str(" (${source.file}:${source.line})")
+                out.push(" (${source.file}:${source.line})")
             }
         }
     }
-    out.finish()
+    out
 }
 
 pub fn ValidationResult.format_human(r: ValidationResult) -> str {
-    let counts = DiagnosticCounts.of(r.diagnostics)
-    let out = "Valid: ${if r.valid { "yes" } else { "no" }}\nDiagnostics: ${r.diagnostics.len()}\nErrors: ${counts.errors}\nWarnings: ${counts.warnings}"
+    let out = "Valid: ${if r.valid { "yes" } else { "no" }}\nDiagnostics: ${r.diagnostics.len()}\nErrors: ${r.summary.errors}\nWarnings: ${r.summary.warnings}"
     if !r.diagnostics.is_empty() {
         out.push("\n")
         out.push(result_format_diagnostic_lines(r.diagnostics))
@@ -158,11 +92,15 @@ pub fn ValidationResult.format_human(r: ValidationResult) -> str {
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ApiSummary {
     pub name: str,
     pub api_type: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct PropertySummary {
     pub name: str,
     pub display_name: str,
@@ -170,6 +108,8 @@ pub struct PropertySummary {
     pub required: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct MethodSummary {
     pub name: str,
     pub display_name: str,
@@ -177,6 +117,8 @@ pub struct MethodSummary {
     pub return_type: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct EntitySummary {
     pub name: str,
     pub display_name: str,
@@ -188,6 +130,8 @@ pub struct EntitySummary {
     pub apis: Vec<ApiSummary>,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ModuleSummary {
     pub name: str,
     pub display_name: str,
@@ -195,6 +139,8 @@ pub struct ModuleSummary {
     pub submodules: Vec<ModuleSummary>,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ContainerSummary {
     pub name: str,
     pub display_name: str,
@@ -202,7 +148,8 @@ pub struct ContainerSummary {
     pub modules: Vec<ModuleSummary>,
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ModelSummary {
     pub container_count: u64,
     pub module_count: u64,
@@ -212,99 +159,12 @@ pub struct ModelSummary {
     pub api_count: u64,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ExplanationResult {
     pub containers: Vec<ContainerSummary>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
     pub summary: ModelSummary,
-}
-
-priv fn api_json(a: ApiSummary) -> modelhike.JsonValue {
-    .Object([
-        modelhike.JsonField.new("name", .Str(a.name.clone())),
-        modelhike.JsonField.new("type", .Str(a.api_type.clone())),
-    ])
-}
-
-priv fn property_json(p: PropertySummary) -> modelhike.JsonValue {
-    .Object([
-        modelhike.JsonField.new("displayName", .Str(p.display_name.clone())),
-        modelhike.JsonField.new("name", .Str(p.name.clone())),
-        modelhike.JsonField.new("required", .Str(p.required.clone())),
-        modelhike.JsonField.new("typeName", .Str(p.type_name.clone())),
-    ])
-}
-
-priv fn method_json(m: MethodSummary) -> modelhike.JsonValue {
-    .Object([
-        modelhike.JsonField.new("displayName", .Str(m.display_name.clone())),
-        modelhike.JsonField.new("name", .Str(m.name.clone())),
-        modelhike.JsonField.new("parameters", result_json_str_array(m.parameters)),
-        modelhike.JsonField.new("returnType", .Str(m.return_type.clone())),
-    ])
-}
-
-pub fn EntitySummary.to_json(e: EntitySummary) -> modelhike.JsonValue {
-    let annotations = Vec.new<modelhike.JsonValue>()
-    for x in e.annotations { annotations.push(.Str(x.clone())) }
-    let apis = Vec.new<modelhike.JsonValue>()
-    for x in e.apis { apis.push(api_json(x)) }
-    let methods = Vec.new<modelhike.JsonValue>()
-    for x in e.methods { methods.push(method_json(x)) }
-    let properties = Vec.new<modelhike.JsonValue>()
-    for x in e.properties { properties.push(property_json(x)) }
-    let tags = Vec.new<modelhike.JsonValue>()
-    for x in e.tags { tags.push(.Str(x.clone())) }
-    .Object([
-        modelhike.JsonField.new("annotations", .Array(annotations)),
-        modelhike.JsonField.new("apis", .Array(apis)),
-        modelhike.JsonField.new("displayName", .Str(e.display_name.clone())),
-        modelhike.JsonField.new("kind", .Str(e.kind.clone())),
-        modelhike.JsonField.new("methods", .Array(methods)),
-        modelhike.JsonField.new("name", .Str(e.name.clone())),
-        modelhike.JsonField.new("properties", .Array(properties)),
-        modelhike.JsonField.new("tags", .Array(tags)),
-    ])
-}
-
-pub fn ModuleSummary.to_json(m: ModuleSummary) -> modelhike.JsonValue {
-    let objects = Vec.new<modelhike.JsonValue>()
-    for x in m.objects { objects.push(x.to_json()) }
-    let submodules = Vec.new<modelhike.JsonValue>()
-    for x in m.submodules { submodules.push(x.to_json()) }
-    .Object([
-        modelhike.JsonField.new("displayName", .Str(m.display_name.clone())),
-        modelhike.JsonField.new("name", .Str(m.name.clone())),
-        modelhike.JsonField.new("objects", .Array(objects)),
-        modelhike.JsonField.new("submodules", .Array(submodules)),
-    ])
-}
-
-pub fn ContainerSummary.to_json(c: ContainerSummary) -> modelhike.JsonValue {
-    let modules = Vec.new<modelhike.JsonValue>()
-    for x in c.modules { modules.push(x.to_json()) }
-    .Object([
-        modelhike.JsonField.new("containerType", .Str(c.container_type.clone())),
-        modelhike.JsonField.new("displayName", .Str(c.display_name.clone())),
-        modelhike.JsonField.new("modules", .Array(modules)),
-        modelhike.JsonField.new("name", .Str(c.name.clone())),
-    ])
-}
-
-pub fn ExplanationResult.to_json_wire(r: ExplanationResult) -> modelhike.JsonValue {
-    let containers = Vec.new<modelhike.JsonValue>()
-    for x in r.containers { containers.push(x.to_json()) }
-    .Object([
-        modelhike.JsonField.new("containers", .Array(containers)),
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)),
-        modelhike.JsonField.new("summary", .Object([
-            modelhike.JsonField.new("apiCount", .Int(r.summary.api_count.to_i64())),
-            modelhike.JsonField.new("containerCount", .Int(r.summary.container_count.to_i64())),
-            modelhike.JsonField.new("entityCount", .Int(r.summary.entity_count.to_i64())),
-            modelhike.JsonField.new("methodCount", .Int(r.summary.method_count.to_i64())),
-            modelhike.JsonField.new("moduleCount", .Int(r.summary.module_count.to_i64())),
-            modelhike.JsonField.new("propertyCount", .Int(r.summary.property_count.to_i64())),
-        ])),
-    ])
 }
 
 priv fn explain_human_module(mut out: str, m: ModuleSummary, indent: str) {
@@ -325,11 +185,13 @@ pub fn ExplanationResult.format_human(r: ExplanationResult) -> str {
             explain_human_module(mut out, module, "  ")
         }
     }
-    if out.ends_with("\n") { out = result_drop_last(out) }
+    if out.ends_with("\n") { out = out[0..out.len() - 1].clone() }
     if !r.diagnostics.is_empty() { out.push("\n\nDiagnostics:${result_format_diagnostic_lines(r.diagnostics)}") }
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ReferenceInfo {
     pub container_name: str,
     pub entity_name: str,
@@ -338,30 +200,13 @@ pub struct ReferenceInfo {
     pub reference_type: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct InspectionResult {
     pub entity: Option<EntitySummary>,
     pub references: Vec<ReferenceInfo>,
     pub generated_artifacts: Vec<str>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
-}
-
-pub fn InspectionResult.to_json_wire(r: InspectionResult) -> modelhike.JsonValue {
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)))
-    if r.entity is .Some(entity) { fields.push(modelhike.JsonField.new("entity", entity.to_json())) }
-    fields.push(modelhike.JsonField.new("generatedArtifacts", result_json_str_array(r.generated_artifacts)))
-    let refs = Vec.new<modelhike.JsonValue>()
-    for x in r.references {
-        refs.push(.Object([
-            modelhike.JsonField.new("containerName", .Str(x.container_name.clone())),
-            modelhike.JsonField.new("entityName", .Str(x.entity_name.clone())),
-            modelhike.JsonField.new("moduleName", .Str(x.module_name.clone())),
-            modelhike.JsonField.new("propertyName", .Str(x.property_name.clone())),
-            modelhike.JsonField.new("referenceType", .Str(x.reference_type.clone())),
-        ]))
-    }
-    fields.push(modelhike.JsonField.new("references", .Array(refs)))
-    .Object(fields)
 }
 
 pub fn InspectionResult.format_human(r: InspectionResult) -> str {
@@ -393,6 +238,8 @@ pub fn InspectionResult.format_human(r: InspectionResult) -> str {
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct DependentInfo {
     pub entity_name: str,
     pub location: str,
@@ -400,6 +247,8 @@ pub struct DependentInfo {
     pub raw_value: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct BreakingChange {
     pub current_value: str,
     pub entity_name: str,
@@ -407,38 +256,13 @@ pub struct BreakingChange {
     pub location: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct DependencyResult {
     pub entity: str,
     pub dependents: Vec<DependentInfo>,
     pub breaking_changes: Vec<BreakingChange>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
-}
-
-pub fn DependencyResult.to_json_wire(r: DependencyResult) -> modelhike.JsonValue {
-    let breaking = Vec.new<modelhike.JsonValue>()
-    for x in r.breaking_changes {
-        breaking.push(.Object([
-            modelhike.JsonField.new("currentValue", .Str(x.current_value.clone())),
-            modelhike.JsonField.new("entityName", .Str(x.entity_name.clone())),
-            modelhike.JsonField.new("fixHint", .Str(x.fix_hint.clone())),
-            modelhike.JsonField.new("location", .Str(x.location.clone())),
-        ]))
-    }
-    let deps = Vec.new<modelhike.JsonValue>()
-    for x in r.dependents {
-        deps.push(.Object([
-            modelhike.JsonField.new("entityName", .Str(x.entity_name.clone())),
-            modelhike.JsonField.new("location", .Str(x.location.clone())),
-            modelhike.JsonField.new("rawValue", .Str(x.raw_value.clone())),
-            modelhike.JsonField.new("referenceKind", .Str(x.reference_kind.clone())),
-        ]))
-    }
-    .Object([
-        modelhike.JsonField.new("breakingChanges", .Array(breaking)),
-        modelhike.JsonField.new("dependents", .Array(deps)),
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)),
-        modelhike.JsonField.new("entity", .Str(r.entity.clone())),
-    ])
 }
 
 pub fn DependencyResult.format_human(r: DependencyResult) -> str {
@@ -455,6 +279,8 @@ pub fn DependencyResult.format_human(r: DependencyResult) -> str {
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct TypeListItem {
     pub name: str,
     pub kind: str,
@@ -462,26 +288,12 @@ pub struct TypeListItem {
     pub container: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct TypeListResult {
     pub types: Vec<TypeListItem>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
     pub containers: Vec<ContainerSummary>,
-}
-
-pub fn TypeListResult.to_json_wire(r: TypeListResult) -> modelhike.JsonValue {
-    let types = Vec.new<modelhike.JsonValue>()
-    for x in r.types {
-        types.push(.Object([
-            modelhike.JsonField.new("container", .Str(x.container.clone())),
-            modelhike.JsonField.new("kind", .Str(x.kind.clone())),
-            modelhike.JsonField.new("module", .Str(x.module.clone())),
-            modelhike.JsonField.new("name", .Str(x.name.clone())),
-        ]))
-    }
-    .Object([
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)),
-        modelhike.JsonField.new("types", .Array(types)),
-    ])
 }
 
 pub fn TypeListResult.format_human(r: TypeListResult) -> str {
@@ -490,22 +302,26 @@ pub fn TypeListResult.format_human(r: TypeListResult) -> str {
     let current_module: Option<str> = .None
     if r.types.is_empty() { out.push("Types: none") }
     for item in r.types {
-        if current_container != .Some(item.container.clone()) {
+        let same_container = current_container is .Some(c) && c == item.container
+        if !same_container {
             current_container = .Some(item.container.clone())
             current_module = .None
             out.push("\n[Container] ${item.container}\n")
         }
-        if current_module != .Some(item.module.clone()) {
+        let same_module = current_module is .Some(m) && m == item.module
+        if !same_module {
             current_module = .Some(item.module.clone())
             out.push("  [Module] ${item.module}\n")
         }
         out.push("    - ${item.name} (${item.kind})\n")
     }
-    if out.ends_with("\n") { out = result_drop_last(out) }
+    if out.ends_with("\n") { out = out[0..out.len() - 1].clone() }
     if !r.diagnostics.is_empty() { out.push("\n\nDiagnostics:${result_format_diagnostic_lines(r.diagnostics)}") }
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct FixAction {
     pub action: str,
     pub code: str,
@@ -513,33 +329,14 @@ pub struct FixAction {
     pub message: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct FixResult {
     pub fixed: bool,
     pub model: Option<str>,
     pub applied: Vec<FixAction>,
     pub remaining: Vec<modelhike.Diagnostic>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
-}
-
-pub fn FixResult.to_json_wire(r: FixResult) -> modelhike.JsonValue {
-    let applied = Vec.new<modelhike.JsonValue>()
-    for x in r.applied {
-        applied.push(.Object([
-            modelhike.JsonField.new("action", .Str(x.action.clone())),
-            modelhike.JsonField.new("code", .Str(x.code.clone())),
-            modelhike.JsonField.new("line", .Int(x.line.to_i64())),
-            modelhike.JsonField.new("message", .Str(x.message.clone())),
-        ]))
-    }
-    // The `model` key is omitted entirely when no corrected model is
-    // present.
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("applied", .Array(applied)))
-    fields.push(modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)))
-    fields.push(modelhike.JsonField.new("fixed", .Bool(r.fixed)))
-    if r.model is .Some(model) { fields.push(modelhike.JsonField.new("model", .Str(model.clone()))) }
-    fields.push(modelhike.JsonField.new("remaining", result_diagnostics_json(r.remaining)))
-    .Object(move fields)
 }
 
 pub fn FixResult.format_human(r: FixResult) -> str {
@@ -564,6 +361,8 @@ pub fn FixResult.format_human(r: FixResult) -> str {
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct PreflightCheck {
     pub name: str,
     pub status: str,
@@ -571,6 +370,8 @@ pub struct PreflightCheck {
     pub fix_hint: str,
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct PreflightResult {
     pub ready: bool,
     pub checks: Vec<PreflightCheck>,
@@ -578,28 +379,15 @@ pub struct PreflightResult {
     pub diagnostics: Vec<modelhike.Diagnostic>,
 }
 
-pub fn PreflightResult.to_json_wire(r: PreflightResult) -> modelhike.JsonValue {
-    let checks = Vec.new<modelhike.JsonValue>()
-    for x in r.checks {
-        checks.push(.Object([
-            modelhike.JsonField.new("detail", .Str(x.detail.clone())),
-            modelhike.JsonField.new("fixHint", .Str(x.fix_hint.clone())),
-            modelhike.JsonField.new("name", .Str(x.name.clone())),
-            modelhike.JsonField.new("status", .Str(x.status.clone())),
-        ]))
-    }
-    .Object([
-        modelhike.JsonField.new("checks", .Array(checks)),
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)),
-        modelhike.JsonField.new("ready", .Bool(r.ready)),
-        modelhike.JsonField.new("recommendation", .Str(r.recommendation.clone())),
-    ])
-}
-
 pub fn PreflightResult.format_human(r: PreflightResult) -> str {
     let out = "Ready: ${if r.ready { "yes" } else { "no" }}\nRecommendation: ${r.recommendation}\n\nPreflight checks:"
     for x in r.checks {
-        out.push("\n  ${if x.status == "pass" { "✓" } else if x.status == "warn" { "⚠" } else { "✗" }} ${x.name}: ${x.detail}")
+        let icon = match x.status {
+            "pass" => "✓",
+            "warn" => "⚠",
+            _ => "✗",
+        }
+        out.push("\n  ${icon} ${x.name}: ${x.detail}")
         if !x.fix_hint.is_empty() { out.push("\n    → ${x.fix_hint}") }
     }
     if !r.diagnostics.is_empty() {
@@ -609,6 +397,7 @@ pub fn PreflightResult.format_human(r: PreflightResult) -> str {
     out
 }
 
+@derive(std.Json)
 pub struct BlueprintInfo {
     pub name: str,
 }
@@ -617,12 +406,8 @@ pub fn BlueprintInfo.new(name: str) -> BlueprintInfo {
     BlueprintInfo { name: name.clone() }
 }
 
-pub fn BlueprintInfo.to_json_wire(info: BlueprintInfo) -> modelhike.JsonValue {
-    modelhike.JsonValue.object([
-        modelhike.JsonField.new("name", .Str(info.name.clone()))
-    ])
-}
-
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct BlueprintListResult {
     pub blueprints: Vec<BlueprintInfo>,
     pub diagnostics: Vec<modelhike.Diagnostic>,
@@ -630,17 +415,6 @@ pub struct BlueprintListResult {
 
 pub fn BlueprintListResult.new(move blueprints: Vec<BlueprintInfo>, move diagnostics: Vec<modelhike.Diagnostic>) -> BlueprintListResult {
     BlueprintListResult { blueprints: move blueprints, diagnostics: move diagnostics }
-}
-
-pub fn BlueprintListResult.to_json_wire(result: BlueprintListResult) -> modelhike.JsonValue {
-    let items = Vec.new<modelhike.JsonValue>()
-    for blueprint in result.blueprints {
-        items.push(blueprint.to_json_wire())
-    }
-    modelhike.JsonValue.object([
-        modelhike.JsonField.new("blueprints", .Array(items)),
-        modelhike.JsonField.new("diagnostics", result_diagnostics_json(result.diagnostics)),
-    ])
 }
 
 pub fn BlueprintListResult.format_human(result: BlueprintListResult) -> str {
@@ -652,6 +426,8 @@ pub fn BlueprintListResult.format_human(result: BlueprintListResult) -> str {
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct DslMarkdownSchemaResult {
     pub model_hike_dsl: str,
     pub code_logic_dsl: str,
@@ -666,14 +442,6 @@ pub fn DslMarkdownSchemaResult.new(schema: modelhike.DslSchema) -> DslMarkdownSc
     }
 }
 
-pub fn DslMarkdownSchemaResult.to_json_wire(result: DslMarkdownSchemaResult) -> modelhike.JsonValue {
-    modelhike.JsonValue.object([
-        modelhike.JsonField.new("modelHikeDSL", .Str(result.model_hike_dsl.clone())),
-        modelhike.JsonField.new("codeLogicDSL", .Str(result.code_logic_dsl.clone())),
-        modelhike.JsonField.new("templateSoupDSL", .Str(result.template_soup_dsl.clone())),
-    ])
-}
-
 pub fn DslMarkdownSchemaResult.format_human(result: DslMarkdownSchemaResult) -> str {
     let out = "============================\nmodelHike.dsl.md\n============================\n"
     out.push(result.model_hike_dsl)
@@ -684,6 +452,8 @@ pub fn DslMarkdownSchemaResult.format_human(result: DslMarkdownSchemaResult) -> 
     out
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct GeneratedFile {
     pub path: str,
     pub content: str,
@@ -699,15 +469,8 @@ pub fn GeneratedFile.from_artifact(artifact: modelhike.GeneratedArtifact) -> Gen
     GeneratedFile { path: artifact.path.clone(), content, template_name: .None, object_name: .None }
 }
 
-pub fn GeneratedFile.to_json_wire(file: GeneratedFile) -> modelhike.JsonValue {
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("content", .Str(file.content.clone())))
-    if file.object_name is .Some(value) { fields.push(modelhike.JsonField.new("objectName", .Str(value.clone()))) }
-    fields.push(modelhike.JsonField.new("path", .Str(file.path.clone())))
-    if file.template_name is .Some(value) { fields.push(modelhike.JsonField.new("templateName", .Str(value.clone()))) }
-    .Object(fields)
-}
-
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct GenerationResult {
     pub files: Vec<GeneratedFile>,
     pub tree: str,
@@ -724,21 +487,6 @@ pub fn GenerationResult.from_plan(plan: modelhike.ArtifactPlan, persisted: bool,
 
 pub fn GenerationResult.file_count(r: GenerationResult) -> u64 {
     r.files.len()
-}
-
-pub fn GenerationResult.to_json_wire(r: GenerationResult) -> modelhike.JsonValue {
-    let files = Vec.new<modelhike.JsonValue>()
-    for file in r.files { files.push(file.to_json_wire()) }
-    let fields = Vec.new<modelhike.JsonField>()
-    fields.push(modelhike.JsonField.new("diagnostics", result_diagnostics_json(r.diagnostics)))
-    fields.push(modelhike.JsonField.new("files", .Array(files)))
-    if r.output_directory is .Some(output) { fields.push(modelhike.JsonField.new("outputDirectory", .Str(output.clone()))) }
-    fields.push(modelhike.JsonField.new("persisted", .Bool(r.persisted)))
-    fields.push(modelhike.JsonField.new("summary", .Object([
-        modelhike.JsonField.new("fileCount", .Int(r.files.len().to_i64())),
-    ])))
-    fields.push(modelhike.JsonField.new("tree", .Str(r.tree.clone())))
-    .Object(fields)
 }
 
 pub fn GenerationResult.format_human(r: GenerationResult) -> str {

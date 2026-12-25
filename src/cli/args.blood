@@ -1,0 +1,167 @@
+namespace modelhike_cli
+
+@derive(cli.Value, std.Eq, Copy, std.Show)
+pub enum OutputFormat {
+    Human,
+    Json,
+}
+
+@derive(cli.Command)
+@cli.Command(
+    name: "modelhike",
+    about: "Smart CLI for validating, explaining, inspecting, and generating from .modelhike models.",
+    after_help: "Use 'modelhike <subcommand> --help' for detailed options.",
+)
+pub enum CliCommand {
+    @cli.Command(help: "Validate model content and return structured diagnostics.")
+    Validate {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+        @cli.Command(long: "blueprints", value_name: "blueprints", last_wins: true, help: "Blueprints directory path.")
+        blueprints: Option<str>,
+    },
+    @cli.Command(help: "Generate code from a validated model and persist it to disk.")
+    Generate {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "blueprint", value_name: "blueprint", last_wins: true, help: "Optional blueprint name to override any '#blueprint(name)' tag in the model.")
+        blueprint: Option<str>,
+        @cli.Command(long: "container", value_name: "container", help: "Target one or more containers for generation. Repeat as needed.")
+        container: Vec<str>,
+        @cli.Command(long: "system-view", value_name: "system-view", help: "Target one or more system views for generation. Repeat as needed.")
+        system_view: Vec<str>,
+        @cli.Command(long: "output", value_name: "output", last_wins: true, help: "Optional output directory. Defaults to '<basePath>/modelhike-output'.")
+        output: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+        @cli.Command(long: "blueprints", value_name: "blueprints", last_wins: true, help: "Blueprints directory path.")
+        blueprints: Option<str>,
+    },
+    @cli.Command(help: "Preview generated files without persisting them.")
+    DryRun {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "blueprint", value_name: "blueprint", last_wins: true, help: "Optional blueprint name to override any '#blueprint(name)' tag in the model.")
+        blueprint: Option<str>,
+        @cli.Command(long: "container", value_name: "container", help: "Target one or more containers for generation. Repeat as needed.")
+        container: Vec<str>,
+        @cli.Command(long: "system-view", value_name: "system-view", help: "Target one or more system views for generation. Repeat as needed.")
+        system_view: Vec<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+        @cli.Command(long: "blueprints", value_name: "blueprints", last_wins: true, help: "Blueprints directory path.")
+        blueprints: Option<str>,
+    },
+    @cli.Command(help: "Generate code from an inline model and inline blueprint JSON.")
+    InlineGenerate {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input as a file path or inline .modelhike DSL string.")
+        input: str,
+        @cli.Command(long: "inline-blueprint", value_name: "inline-blueprint", last_wins: true, help: "Inline blueprint as a file path or raw JSON string.")
+        inline_blueprint: str,
+        @cli.Command(long: "container", value_name: "container", help: "Target one or more containers for generation. Repeat as needed.")
+        container: Vec<str>,
+        @cli.Command(long: "output", value_name: "output", last_wins: true, help: "Optional output directory. When omitted, returns a preview without persisting.")
+        output: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Explain the structure of a model in a structured form.")
+    Explain {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Show detailed information for a specific entity.")
+    Inspect {
+        @cli.Command(positional: true, value_name: "entity", help: "Entity name to inspect.")
+        entity: str,
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Show reverse dependencies for an entity.")
+    WhatDependsOn {
+        @cli.Command(positional: true, value_name: "entity", help: "Entity name to inspect.")
+        entity: str,
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "change", value_name: "change", last_wins: true, help: "Change kind to compute breaking changes: 'rename' or 'remove'. Optional.")
+        change: Option<str>,
+        @cli.Command(long: "new-name", value_name: "new-name", last_wins: true, help: "New name for the entity (used with --change rename).")
+        new_name: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "List all type names declared in the model, organized by module and container.")
+    ListTypes {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Auto-repair model diagnostics and return corrected model content.")
+    Fix {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "codes", value_name: "codes", last_wins: true, help: "Comma-separated diagnostic codes to fix (e.g., W301,W307). If omitted, all fixable diagnostics are attempted.")
+        codes: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Pre-generation readiness check combining validate + blueprint checks.")
+    Preflight {
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Model input: file path, directory, or '-' for stdin.")
+        input: Option<str>,
+        @cli.Command(long: "blueprint", value_name: "blueprint", last_wins: true, help: "Optional blueprint name to check against.")
+        blueprint: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "List all available code-generation blueprints.")
+    ListBlueprints {
+        @cli.Command(long: "blueprints", value_name: "blueprints", last_wins: true, help: "Blueprints directory path.")
+        blueprints: Option<str>,
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Print the canonical ModelHike DSL documentation as markdown (three bundled spec files).")
+    DslSchemaInMarkdown {
+        @cli.Command(long: "format", value_name: "format", last_wins: true, help: "Output format (human or json).")
+        format: OutputFormat = OutputFormat.Human,
+    },
+    @cli.Command(help: "Run a local end-to-end engine smoke flow (validate, explain, preflight, dry-run or generate).")
+    Devtester(DevtesterArgs),
+    @cli.Command(help: "Serve the offline WASM browser playground on localhost and open it in a browser.")
+    WasmPlayground {
+        @cli.Command(long: "port", value_name: "port", last_wins: true, help: "Port to bind on 127.0.0.1. (default: 4801)")
+        port: str = "4801",
+        @cli.Command(long: "wasm", value_name: "wasm", last_wins: true, help: "Optional path to a modelhike_playground.wasm build. Overrides the embedded copy (the MODELHIKE_WASM environment variable works too).")
+        wasm: Option<str>,
+        @cli.Command(long: "input", value_name: "input", last_wins: true, help: "Optional .modelhike file added to the fixture dropdown first.")
+        input: Option<str>,
+        @cli.Command(long: "no-open", help: "Do not open the browser automatically.")
+        no_open: bool,
+    },
+}
+
+pub fn cli_usage_report(move u: cli.Usage) -> u8 needs { std.sys.Stdio } {
+    let code = cli.report(u)
+    if code == 0 { ToolExitCode.Success.as_u8() } else { ToolExitCode.UsageError.as_u8() }
+}
+
+pub fn cli_help_shim(args: [str]) -> Option<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 0 || args[0] != "help" { return .None }
+    let spec = cli.describe<CliCommand>("modelhike")
+    let cmd = if args.len() > 1 {
+        spec.find_child(cli.ROOT_CMD, args[1]) ?? cli.ROOT_CMD
+    } else {
+        cli.ROOT_CMD
+    }
+    let text = cli.help(spec, cmd, cli.HelpLevel.Short)
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+    .Some(ToolExitCode.Success.as_u8())
+}

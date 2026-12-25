@@ -16,13 +16,14 @@ modelhike-cli/
 │   └── wasm-playground-and-devtester.md
 ├── src/
 │   ├── cli/
-│   │   ├── main.blood           # subcommand dispatch, parsing, help text, error envelopes
+│   │   ├── args.blood           # std.cli command schema, OutputFormat, help/usage reporting
+│   │   ├── main.blood           # subcommand dispatch, output selection, error envelopes
 │   │   ├── exit_codes.blood     # ToolExitCode enum
 │   │   └── cli_tests.blood
 │   ├── kit/
 │   │   ├── input.blood          # ModelInput enum + resolution
 │   │   ├── engine.blood         # ModelHikeEngine — the shared brain
-│   │   ├── results.blood        # result structs, human formatting, JSON wire encoding
+│   │   ├── results.blood        # result structs, human formatting, derived std.Json encoding
 │   │   └── kit_tests.blood
 │   └── wasm_playground/
 │       ├── http.blood           # minimal HTTP/1.1 codec

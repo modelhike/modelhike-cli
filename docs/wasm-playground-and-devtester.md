@@ -39,14 +39,14 @@ pub fn HttpResponse.ok_html(html: str) -> HttpResponse       // 200 text/html; c
 pub fn HttpResponse.ok_js(js: str) -> HttpResponse           // 200 application/javascript; charset=utf-8
 pub fn HttpResponse.ok_bytes(content_type: str, move bytes: Vec<u8>) -> HttpResponse
 pub fn HttpResponse.not_found() -> HttpResponse              // 404 text/plain, body "Not Found"
-pub fn http_parse_request(move bytes: Vec<u8>) -> Option<HttpRequest>
+pub fn http_parse_request(bytes: [u8]) -> Option<HttpRequest>
 pub fn http_status_text(status: u16) -> str                  // 200/400/404/500 named, else "Status"
 pub fn http_serialize_response(r: HttpResponse, omit_body: bool) -> Vec<u8>
 ```
 
 Parsing splits at the first `\r\n\r\n`, reads the request line, extracts `Content-Length`, and splits the target into `path`/`query` at `?`. Incomplete or malformed buffers return `.None`. Responses always carry `Content-Length`, `Connection: close`, and `Cache-Control: no-store`; for HEAD requests (`omit_body`) the `Content-Length` header still reflects the true body length but no body bytes are written (RFC 9110).
 
-The socket read loop caps a single request at **1 MiB** (`1024 * 1024` bytes) — anything larger is dropped without a response — and reads in 8192-byte chunks until the header terminator plus the announced body length have arrived.
+The socket read loop caps a single request at **1 MiB** (`1024 * 1024` bytes) — anything larger is dropped without a response — and reads in 8192-byte chunks, calling `http_parse_request` once per chunk until the request parses. The server therefore parses each request once and uses `std.os.send_all` for the response.
 
 ### Router (`router.blood`)
 
@@ -70,7 +70,7 @@ The router is a pure function of the request, so `wasm_playground_tests.blood` e
 | `/` | `index.html` (`text/html; charset=utf-8`) |
 | `/worker.js` | the playground Web Worker (`application/javascript; charset=utf-8`) |
 | `/modelhike_playground.wasm` | the WASM binary (`application/wasm`) |
-| `/api/fixtures` | JSON array of `{ "name": ..., "content": ... }` fixture entries — custom fixture first (when `--input` was given), then the embedded verification fixtures |
+| `/api/fixtures` | JSON array of `{ "name": ..., "content": ... }` fixture entries (encoded with `std.Json`) — custom fixture first (when `--input` was given), then the embedded verification fixtures |
 | `/api/health` | `{"status":"ok","mode":"wasm-playground"}` |
 | anything else | `404` |
 
@@ -135,13 +135,13 @@ pub struct CliDevReport {
 pub fn CliDevTester.run(e: ModelHikeEngine, move input: ModelInput, blueprint: str, container: str, output: Option<str>) -> CliDevReport
     needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed }
 
-pub fn clidev_run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub fn clidev_run(args: DevtesterArgs) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 
 pub fn CliDevReport.format_human(r: CliDevReport) -> str
 pub fn CliDevReport.format_json(r: CliDevReport) -> str
 ```
 
-`format_json` emits one object with keys `blueprints`, `valid`, `validateDiagnostics`, `explainContainers`, `explainEntities`, `preflightReady`, `generatedFiles`, `generationDiagnostics`, `persisted`.
+`DevtesterArgs` derives `cli.Command` and is shared by the `modelhike devtester` subcommand and the standalone entrypoint. `CliDevReport` derives `std.Json`; `format_json` is `std.json.encode(r)` and emits one compact object with keys `blueprints`, `valid`, `validateDiagnostics`, `explainContainers`, `explainEntities`, `preflightReady`, `generatedFiles`, `generationDiagnostics`, `persisted`.
 
 ### Flags
 
