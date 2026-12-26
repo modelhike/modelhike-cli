@@ -23,7 +23,7 @@ pub fn ModelInput.read_stdin() -> ModelInput
 `resolve` semantics:
 
 - `.Content` — loaded as one inline domain model with identifier `stdin.modelhike`.
-- `.File` / `.Directory` — resolved through `modelhike.InputResolver.load_file_or_directory`, which discovers adjacent `common.modelhike` and `main.tconfig` support files; domain-file identifiers are then **rebased to basenames** so diagnostics report `shop.modelhike` rather than absolute paths.
+- `.File` / `.Directory` — resolved through `modelhike.InputResolver.load_file_or_directory`, which discovers adjacent `common.modelhike` and `main.tconfig` support files; domain-file identifiers are then **rebased to basenames** so diagnostics report `helpdesk.modelhike` rather than absolute paths.
 - `read_stdin` drains stdin into `.Content` with a 64 MiB cap (lossy UTF-8 at this layer; the CLI performs its own strict UTF-8 validation before constructing the input).
 
 ---
@@ -184,7 +184,9 @@ The shared deterministic ordering used by every result: dedupe by `severity|code
 
 ---
 
-## Result-type catalog (`src/kit/results.blood`)
+## Result-type catalog
+
+The result types are defined in `src/kit/results.blood`.
 
 Every result type derives `std.Json` (`@derive(std.Json)`) and offers `format_human() -> str`. Serialize with `std.json.encode` / `std.json.encode_pretty`; struct fields use camelCase via `@std.Json(rename_all: "camelCase")`. Optional fields serialize as `null` rather than being omitted.
 

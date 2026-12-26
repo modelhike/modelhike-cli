@@ -20,31 +20,31 @@ Build the executable from this package directory:
 blood build modelhike_cli.main -o bin/modelhike
 ```
 
-Then use the binary for validation, inspection, repair, generation, and local browser-based exploration:
+Then run these commands from the package root using the bundled [HelpDesk model](examples/helpdesk/helpdesk.modelhike):
 
 ```sh
 # validate a model directory (or pipe one in)
-bin/modelhike validate --input examples/shop
-cat examples/shop/shop.modelhike | bin/modelhike validate --input - --format json
+bin/modelhike validate --input examples/helpdesk
+cat examples/helpdesk/helpdesk.modelhike | bin/modelhike validate --input - --format json
 
 # inspect and explain
-bin/modelhike explain --input examples/shop
-bin/modelhike inspect Customer --input examples/shop
-bin/modelhike what-depends-on Customer --input examples/shop --change rename --new-name Account
+bin/modelhike explain --input examples/helpdesk
+bin/modelhike inspect Requester --input examples/helpdesk
+bin/modelhike what-depends-on Requester --input examples/helpdesk --change rename --new-name Reporter
 
 # repair and check readiness
-bin/modelhike fix --input examples/shop/shop.modelhike --codes W301
-bin/modelhike preflight --input examples/shop
+bin/modelhike fix --input examples/helpdesk/helpdesk.modelhike --codes W301
+bin/modelhike preflight --input examples/helpdesk
 
 # preview and persist generation
-bin/modelhike dry-run --input examples/shop --container APIs --format json
-bin/modelhike generate --input examples/shop --container APIs --output out/
+bin/modelhike dry-run --input examples/helpdesk --container HelpDesk --format json
+bin/modelhike generate --input examples/helpdesk --container HelpDesk --output out/
 
 # serve the offline browser playground
 bin/modelhike wasm-playground --no-open
 ```
 
-The clean shop model has nothing to repair, so the `fix` example prints `Fixed: no` and exits `1` by design. The shop model carries its generation target inline as `APIs #blueprint(web-react-app)`; preflight resolves the directory input and scans that container-header tag, while generation honors the same tag.
+The HelpDesk model has no diagnostics to repair, so `fix` prints `Fixed: no` and exits `1`. Run the commands individually to see each result. The `HelpDesk #blueprint(web-react-app)` tag selects the React blueprint for preflight and generation. The [Shop example](examples/shop/shop.modelhike) is also available.
 
 ## Subcommands
 
