@@ -72,7 +72,7 @@ The CLI surface is a compatibility contract. Do not change it silently; update `
 ## WASM playground invariants
 
 - `src/wasm_playground/web_assets_embedded.blood`, `wasm_assets_embedded.blood`, and `embedded_tests.blood` are generated. Never hand-edit them. `http_parse_request` borrows `[u8]`; the server parses each request once after the socket read loop completes it; fixtures are encoded with `std.Json`. The UI’s **Generated files** view uses the `blueprint` metadata method and lazy `blueprint-file` fetches.
-- Runtime WASM override precedence is `--wasm` first, then `MODELHIKE_WASM`, then the embedded copy. `MODELHIKE_PLAYGROUND_WASM` is only for the embedding-generation workflow. The CLI manifest keeps `allow_callbacks` on `modelhike_blueprints`, which owns the `pg_*` exports; `modelhike v0.3.0` no longer exports the old playground ABI.
+- Runtime WASM override precedence is `--wasm` first, then `MODELHIKE_WASM`, then the embedded copy. `MODELHIKE_PLAYGROUND_WASM` is only for the embedding-generation workflow. The CLI manifest keeps `allow_callbacks` on `modelhike_blueprints`, which owns the `pg_*` exports; `modelhike v0.4.0` no longer exports the old playground ABI.
 - The server is loopback-only, iterative, offline, and intentionally small in scope. Do not add network access, telemetry, TLS complexity, or threaded architecture without an explicit design change.
 - Only `GET` and `HEAD` are served. The router is pure and must remain testable without a live socket; preserve the 1 MiB request cap and documented route table.
 - Browser worker protocol details are owned by the `modelhike` package's WASM guide; keep this package's server/routing documentation synchronized with that protocol.
