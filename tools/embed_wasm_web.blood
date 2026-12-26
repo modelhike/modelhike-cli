@@ -7,8 +7,9 @@ namespace modelhike_cli.embedding
 //
 //     blood run modelhike_cli.embedding.main
 //
-// By default the tool reads web assets and verification fixtures from
-// `../modelhike`. Set MODELHIKE_SRC_DIR to override that source package path.
+// By default the tool reads web assets from `../modelhike-blueprints` and
+// verification fixtures from `../modelhike`. Set MODELHIKE_BLUEPRINTS_SRC_DIR
+// or MODELHIKE_SRC_DIR to override those source package paths.
 //
 // Blood has no compile-time file access, so the web assets, WASM binary, and
 // their generated test pins are produced by this tool and committed;
@@ -49,6 +50,10 @@ priv fn modelhike_src_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var_non_empty("MODELHIKE_SRC_DIR") ?? "../modelhike"
 }
 
+priv fn modelhike_blueprints_src_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("MODELHIKE_BLUEPRINTS_SRC_DIR") ?? "../modelhike-blueprints"
+}
+
 priv fn write_generated(path: str, content: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     try {
         std.sys.write_text(path, content)?
@@ -78,8 +83,9 @@ priv fn wasm_bytes_function() -> str {
 
 priv fn write_web_assets(mut tests: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let src_dir = modelhike_src_dir()
-    let index_html = read_text_normalized(std.path.join_in(.Posix, src_dir, "src/wasm/web/index.html"))?
-    let worker_js = read_text_normalized(std.path.join_in(.Posix, src_dir, "src/wasm/web/worker.js"))?
+    let blueprints_dir = modelhike_blueprints_src_dir()
+    let index_html = read_text_normalized(std.path.join_in(.Posix, blueprints_dir, "src/wasm/web/index.html"))?
+    let worker_js = read_text_normalized(std.path.join_in(.Posix, blueprints_dir, "src/wasm/web/worker.js"))?
     let fixtures = Vec.new<(str, str)>()
     let fixtures_root = std.path.join_in(.Posix, src_dir, "src/fixtures/verify")
     for name in ["leave", "inventory", "order_payment"].to_vec() {

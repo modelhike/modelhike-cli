@@ -4,10 +4,10 @@ namespace modelhike_cli
 // Run `blood run modelhike_cli.embedding.main` from the modelhike-cli package directory.
 
 test "embedded web assets match source resources" {
-    assert modelhike.Digest.sha256_str(wasm_web_index_html()) == "a7e4db273ca1b272e725ecb8a673585af1c1bf50e8613f43adb344510524a0b8"
-    assert wasm_web_index_html().len() == 130028
-    assert modelhike.Digest.sha256_str(wasm_web_worker_js()) == "01e5c34481da9f8fc5c0226fdb804cbe4530a3c869c7c75576b10ddc64d190f1"
-    assert wasm_web_worker_js().len() == 5615
+    assert modelhike.Digest.sha256_str(wasm_web_index_html()) == "e352c7fc329ba43f525eb242acf36be0c4eb05b0ed0e852a1652f4c88bc3bda6"
+    assert wasm_web_index_html().len() == 142982
+    assert modelhike.Digest.sha256_str(wasm_web_worker_js()) == "e48a22e3369e6d1c97be63c9af364ead658c3cbc230fddd7439790ef5f0f02c8"
+    assert wasm_web_worker_js().len() == 5712
     let fixtures = wasm_web_fixtures()
     assert fixtures.len() == 3
     assert fixtures[0].0 == "leave"
@@ -23,7 +23,7 @@ test "embedded web assets match source resources" {
 
 test "embedded wasm binary matches source artifact" {
     let encoded = wasm_playground_wasm_base64()
-    assert modelhike.Digest.sha256_str(encoded) == "15a3eee240e6ff412c2592df19aaa27db8c6d06bc96dc23b08ff3391b2601f40"
-    assert encoded.len() == 2855868
+    assert modelhike.Digest.sha256_str(encoded) == "7cf21ebb009c8453c3610300113ff6406e3a6c7f263803176784a260daadf45d"
+    assert encoded.len() == 4393256
 }
 

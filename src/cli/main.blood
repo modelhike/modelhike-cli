@@ -267,7 +267,7 @@ priv fn cli_run_wasm_playground(port_value: str, wasm: Option<str>, input: Optio
         wasm_playground_wasm_bytes()
     }
     if wasm_bytes.len() < 8 {
-        std.sys.Stdio.eprintln("Error: no usable modelhike_playground.wasm — rebuild with: blood build modelhike.wasm_main --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm")
+        std.sys.Stdio.eprintln("Error: no usable modelhike_playground.wasm — rebuild from modelhike-blueprints with: blood build modelhike_blueprints.blueprints_playground --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm")
         return ToolExitCode.Errors.as_u8()
     }
     let router = WasmPlaygroundRouter.new(move wasm_bytes)

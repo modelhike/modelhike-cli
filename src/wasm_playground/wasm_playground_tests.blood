@@ -13,6 +13,7 @@ test "wasm router serves index html at root" {
     assert response.status == 200
     assert response.content_type == "text/html; charset=utf-8"
     assert std.text.from_utf8_lossy(response.body).contains("ModelHike Playground")
+    assert std.text.from_utf8_lossy(response.body).contains("Generated files")
 }
 
 test "wasm router serves worker js and the wasm binary with correct mime and magic" {
@@ -21,6 +22,7 @@ test "wasm router serves worker js and the wasm binary with correct mime and mag
     assert js.status == 200
     assert js.content_type == "application/javascript; charset=utf-8"
     assert std.text.from_utf8_lossy(js.body).contains("pg_run")
+    assert std.text.from_utf8_lossy(js.body).contains("blueprint-file")
     let wasm = router.route(wasm_get("/modelhike_playground.wasm"))
     assert wasm.status == 200
     assert wasm.content_type == "application/wasm"
