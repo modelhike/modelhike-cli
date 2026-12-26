@@ -6,7 +6,7 @@ test "cli devtester runs the engine smoke flow end to end" {
         let engine = ModelHikeEngine.new(.None)
         let input_text = "${modelhike.CoreDevTester.registry_domain_text()}\n${modelhike.CoreDevTester.registry_common_text()}"
         let report = CliDevTester.run(engine, ModelInput.Content(input_text), "api-nestjs-monorepo", "APIs", .None)?
-        assert report.blueprints == 3
+        assert report.blueprints == 5
         assert report.valid
         assert report.validate_diagnostics == 0
         assert report.explain_containers == 1
@@ -15,7 +15,7 @@ test "cli devtester runs the engine smoke flow end to end" {
         assert report.generation_diagnostics == 0
         assert !report.persisted
         let text = CliDevReport.format_human(report)
-        assert text.contains("blueprints available: 3")
+        assert text.contains("blueprints available: 5")
         assert text.contains("dry-run")
         let json = CliDevReport.format_json(report)
         assert json.contains("\"generatedFiles\":")
