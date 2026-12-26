@@ -23,7 +23,7 @@ test "embedded web assets match source resources" {
 
 test "embedded wasm binary matches source artifact" {
     let encoded = wasm_playground_wasm_base64()
-    assert modelhike.Digest.sha256_str(encoded) == "7f990a1936fdb620e0ef579969e4955209ae5eaf57cbae3b989234c6fedeba54"
-    assert encoded.len() == 2916188
+    assert modelhike.Digest.sha256_str(encoded) == "15a3eee240e6ff412c2592df19aaa27db8c6d06bc96dc23b08ff3391b2601f40"
+    assert encoded.len() == 2855868
 }
 
