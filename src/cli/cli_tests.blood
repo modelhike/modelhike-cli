@@ -334,7 +334,20 @@ test "cli list-blueprints and dsl schema are available without model input" {
         let names = [bp.name.clone() for bp in parsed.blueprints]
         assert names.contains("api-nestjs-monorepo")
         assert names.contains("api-springboot-monorepo")
+        assert names.contains("playground-mock-backend-js")
+        assert names.contains("playground-mock-ui-js")
         assert names.contains("web-react-app")
+        let mock = false
+        for blueprint in parsed.blueprints {
+            if blueprint.name == "playground-mock-backend-js" {
+                if blueprint.capabilities is .Some(caps) {
+                    assert caps.playground == "api"
+                    assert caps.supports("rules.decisionTable")
+                    mock = true
+                }
+            }
+        }
+        assert mock
     }
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
         let rc = cli_dispatch(["dsl-schema-in-markdown", "--format", "json"].to_vec())?

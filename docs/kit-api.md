@@ -43,7 +43,7 @@ Stateless value type — create one per invocation. `blueprints_path` is the loc
 
 Every blueprint-consuming method builds a `modelhike.BlueprintAggregator` the same way:
 
-1. Register the three embedded official bundles from `modelhike_blueprints.OfficialBlueprintFinder`.
+1. Register the five embedded official bundles from `modelhike_blueprints.OfficialBlueprintFinder`.
 2. Add one overlay root, resolved in order: `blueprints_path` (when present and non-empty) → `MODELHIKE_BLUEPRINTS` environment variable (when present and non-empty). The explicit path wins; there is no merging of the two.
 3. Roots that do not exist or are not directories are silently ignored. Local blueprint directories shadow embedded blueprints of the same name; `names()` is the sorted union.
 
@@ -301,10 +301,10 @@ JSON keys: `ready`, `checks[]` (`detail`, `fixHint`, `name`, `status` — `pass`
 
 ```blood
 pub struct BlueprintListResult { pub blueprints: Vec<BlueprintInfo>, pub diagnostics: Vec<modelhike.Diagnostic> }
-pub struct BlueprintInfo { pub name: str }
+pub struct BlueprintInfo { pub name: str, pub capabilities: Option<modelhike.BlueprintCapabilities> }
 ```
 
-JSON keys: `blueprints[]` (objects with `name`), `diagnostics`.
+JSON keys: `blueprints[]` (objects with `name` and `capabilities` from `blueprint.json`, or `null` for local blueprints without a manifest), `diagnostics`.
 
 ### `DslMarkdownSchemaResult`
 

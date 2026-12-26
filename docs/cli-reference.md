@@ -203,7 +203,7 @@ Readiness gate combining validation with blueprint checks. Seven checks: `syntax
 USAGE: modelhike list-blueprints [--blueprints <blueprints>] [--format <format>]
 ```
 
-Lists blueprint names — the three embedded official blueprints plus any subdirectory of the overlay root (`--blueprints` or `MODELHIKE_BLUEPRINTS`) — deduplicated and sorted alphabetically. Always exits `0` on success.
+Lists blueprint names — the five embedded official blueprints plus any subdirectory of the overlay root (`--blueprints` or `MODELHIKE_BLUEPRINTS`) — deduplicated and sorted alphabetically. JSON output includes each blueprint’s `capabilities` manifest (`blueprint.json`, or `null` for local blueprints without one); human output appends the title, kind, language, and playground mode. Always exits `0` on success.
 
 ### `dsl-schema-in-markdown`
 

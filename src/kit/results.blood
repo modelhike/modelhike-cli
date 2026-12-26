@@ -398,12 +398,18 @@ pub fn PreflightResult.format_human(r: PreflightResult) -> str {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct BlueprintInfo {
     pub name: str,
+    pub capabilities: Option<modelhike.BlueprintCapabilities> = .None,
 }
 
 pub fn BlueprintInfo.new(name: str) -> BlueprintInfo {
     BlueprintInfo { name: name.clone() }
+}
+
+pub fn BlueprintInfo.with_capabilities(name: str, move capabilities: Option<modelhike.BlueprintCapabilities>) -> BlueprintInfo {
+    BlueprintInfo { name: name.clone(), capabilities }
 }
 
 @derive(std.Json)
@@ -421,6 +427,10 @@ pub fn BlueprintListResult.format_human(result: BlueprintListResult) -> str {
     let out = "Blueprints: ${result.blueprints.len()}"
     for blueprint in result.blueprints {
         out.push("\n  - ${blueprint.name}")
+        if blueprint.capabilities is .Some(caps) {
+            out.push(" — ${caps.title} (${caps.kind}, ${caps.language}, playground=${caps.playground})")
+            if !caps.description.is_empty() { out.push("\n    ${caps.description}") }
+        }
     }
     if !result.diagnostics.is_empty() { out.push("\nDiagnostics:${result_format_diagnostic_lines(result.diagnostics)}") }
     out

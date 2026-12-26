@@ -988,17 +988,11 @@ pub fn ModelHikeEngine.preflight(e: ModelHikeEngine, move input: ModelInput, blu
 }
 
 pub fn ModelHikeEngine.list_blueprints(e: ModelHikeEngine) -> BlueprintListResult needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let known_names = engine_blueprint_names(e)
-    let infos = [BlueprintInfo.new(name) for name in known_names]
-    if engine_overlay_path(e) is .Some(path) {
-        if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir {
-            for entry in std.sys.Fs.list(path)? {
-                if entry.kind == std.sys.FileKind.Dir && !known_names.contains(entry.name) {
-                    known_names.push(entry.name.clone())
-                    infos.push(BlueprintInfo.new(entry.name))
-                }
-            }
-        }
+    let agg = engine_aggregator(e)?
+    let infos = Vec.new<BlueprintInfo>()
+    for name in agg.names() {
+        let capabilities: Option<modelhike.BlueprintCapabilities> = if agg.bundle_named(name)? is .Some(bundle) { bundle.capabilities() } else { .None }
+        infos.push(BlueprintInfo.with_capabilities(name, move capabilities))
     }
     infos.sort_by(|a: BlueprintInfo, b: BlueprintInfo| -> std.Ordering { a.name.cmp(b.name) })
     BlueprintListResult.new(infos, Vec.new<modelhike.Diagnostic>())

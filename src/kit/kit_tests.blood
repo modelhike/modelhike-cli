@@ -126,14 +126,19 @@ test "kit list blueprints overlays explicit path and MODELHIKE_BLUEPRINTS" {
         std.sys.Fs.create_dir("/local/custom-blueprint")?
         std.sys.Fs.create_dir("/local/api-nestjs-monorepo")?
         let explicit = ModelHikeEngine.new(.Some("/local")).list_blueprints()?
-        assert explicit.blueprints.len() == 4
+        assert explicit.blueprints.len() == 6
         assert explicit.blueprints[2].name == "custom-blueprint"
+        assert explicit.blueprints[2].capabilities is .None
+        let mock_caps = explicit.blueprints[3].capabilities ?? return assert false
+        assert mock_caps.name == "playground-mock-backend-js"
+        assert mock_caps.kind == "api"
+        assert mock_caps.playground == "api"
 
         let env_only = ModelHikeEngine.new(.None).list_blueprints()?
-        assert env_only.blueprints.len() == 3
+        assert env_only.blueprints.len() == 5
         std.sys.Env.Test.set("MODELHIKE_BLUEPRINTS", "/local")
         let overlaid = ModelHikeEngine.new(.None).list_blueprints()?
-        assert overlaid.blueprints.len() == 4
+        assert overlaid.blueprints.len() == 6
         assert overlaid.blueprints[2].name == "custom-blueprint"
     }
 }
@@ -319,7 +324,7 @@ test "unknown blueprint override emits exact E502 with did-you-mean" {
         assert result.diagnostics.len() == 1
         let diagnostic = result.diagnostics[0]
         assert diagnostic.code == .Some("E502")
-        assert diagnostic.message == "There is no blueprint called 'web-raect-app'. — did you mean 'web-react-app'?. available blueprints: api-nestjs-monorepo, api-springboot-monorepo, web-react-app"
+        assert diagnostic.message == "There is no blueprint called 'web-raect-app'. — did you mean 'web-react-app'?. available blueprints: api-nestjs-monorepo, api-springboot-monorepo, playground-mock-backend-js, playground-mock-ui-js, web-react-app"
         assert diagnostic.source is .Some(span) && span.file == "App-State"
     }
 }
