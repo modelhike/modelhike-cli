@@ -1,6 +1,6 @@
 # modelhike-cli
 
-The Smart CLI for [ModelHike](https://github.com/modelhike/modelhike/blob/main/README.md): a non-interactive command-line executable (`modelhike`), a reusable automation engine (`src/kit/`), an offline localhost WASM browser playground server (`src/wasm_playground/`), and an end-to-end dev smoke runner (`devtester/`).
+The Smart CLI for [ModelHike](https://github.com/modelhike/modelhike/): a non-interactive command-line executable (`modelhike`), a reusable automation engine (`src/kit/`), an offline localhost WASM browser playground server (`src/wasm_playground/`), and an end-to-end dev smoke runner (`devtester/`).
 
 ModelHike is not a code generator that uses AI. It is an **intent compiler** and a deterministic compilation target: the `.modelhike` file is the source of truth between human intent and production code, and this package is the structured interface layer — it parses inputs, invokes the [core pipeline](https://github.com/modelhike/modelhike/blob/main/docs/pipeline-and-diagnostics.md) at the correct phase, and returns machine-readable results. Humans and automation (including AI agents) use exactly the same surface.
 
