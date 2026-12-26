@@ -1,0 +1,9 @@
+{
+  "name": "helpdesk-summary",
+  "files": {
+    "": {
+      "main.ss": "render-file \"summary\" as \"summary.txt\"",
+      "summary.teso": "Container: {{ @container.name }}\n"
+    }
+  }
+}

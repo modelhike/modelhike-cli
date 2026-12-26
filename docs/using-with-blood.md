@@ -29,16 +29,18 @@ Then run `blood pkg lock`. The package's own manifest consumes `modelhike` and `
 
 ## Embed `ModelHikeEngine` in Blood code
 
+Run this example from the CLI package root, or copy the bundled [HelpDesk model](../examples/helpdesk/helpdesk.modelhike) into the same relative path in your project.
+
 ```blood
 let engine = modelhike_cli.ModelHikeEngine.new(.None)
 
-let validation = engine.validate(modelhike_cli.ModelInput.Directory("examples/shop"))?
+let validation = engine.validate(modelhike_cli.ModelInput.File("examples/helpdesk/helpdesk.modelhike"))?
 assert validation.valid
 
 let preview = engine.dry_run(
-    modelhike_cli.ModelInput.File("examples/shop/shop.modelhike"),
+    modelhike_cli.ModelInput.File("examples/helpdesk/helpdesk.modelhike"),
     .None,                       // blueprint override
-    ["APIs"].to_vec(),           // containers (empty = all)
+    ["HelpDesk"].to_vec(),           // containers (empty = all)
     Vec.new<str>(),              // system views
 )?
 for file in preview.files {

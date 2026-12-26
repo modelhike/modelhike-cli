@@ -1,10 +1,10 @@
 # ModelHike Engine API Reference
 
-Complete reference for the reusable engine library in `src/kit/`, verified against `src/kit/input.blood`, `src/kit/engine.blood`, and `src/kit/results.blood`. The `modelhike` CLI binary is a thin shell over this library — every behavior documented here is exactly what the subcommands produce.
+Complete reference for the reusable engine library in `kit/`, verified against `kit/input.blood`, `kit/engine.blood`, and `kit/results.blood`. The `modelhike` CLI binary is a thin shell over this library — every behavior documented here is exactly what the subcommands produce.
 
 ---
 
-## `ModelInput` (`src/kit/input.blood`)
+## `ModelInput` (`kit/input.blood`)
 
 ```blood
 pub enum ModelInput {
@@ -23,12 +23,12 @@ pub fn ModelInput.read_stdin() -> ModelInput
 `resolve` semantics:
 
 - `.Content` — loaded as one inline domain model with identifier `stdin.modelhike`.
-- `.File` / `.Directory` — resolved through `modelhike.InputResolver.load_file_or_directory`, which discovers adjacent `common.modelhike` and `main.tconfig` support files; domain-file identifiers are then **rebased to basenames** so diagnostics report `shop.modelhike` rather than absolute paths.
-- `read_stdin` drains stdin into `.Content` with a 64 MiB cap (lossy UTF-8 at this layer; the CLI performs its own strict UTF-8 validation before constructing the input).
+- `.File` / `.Directory` — resolved through `modelhike.InputResolver.load_file_or_directory`, which discovers adjacent `common.modelhike` and `main.tconfig` support files; domain-file identifiers are then **rebased to basenames** so diagnostics report `helpdesk.modelhike` rather than absolute paths.
+- `read_stdin` drains stdin into `.Content` (lossy UTF-8 at this layer; the CLI performs its own strict UTF-8 validation before constructing the input).
 
 ---
 
-## `ModelHikeEngine` (`src/kit/engine.blood`)
+## `ModelHikeEngine` (`kit/engine.blood`)
 
 ```blood
 pub struct ModelHikeEngine {
@@ -184,56 +184,45 @@ The shared deterministic ordering used by every result: dedupe by `severity|code
 
 ---
 
-## Result-type catalog (`src/kit/results.blood`)
+## Result-type catalog (`kit/results.blood`)
 
-Every result type derives `std.Json` (`@derive(std.Json)`) and offers `format_human() -> str`. Serialize with `std.json.encode` / `std.json.encode_pretty`; struct fields use camelCase via `@std.Json(rename_all: "camelCase")`. Optional fields serialize as `null` rather than being omitted.
+Every result type offers `to_json_wire() -> modelhike.JsonValue` (canonical key ordering, alphabetically sorted keys) and `format_human() -> str`. JSON object keys below are exact wire keys.
 
 ### Diagnostics
 
-`modelhike.Diagnostic` serializes through its own derived `std.Json`:
+`result_diagnostic_json` encodes one `modelhike.Diagnostic`:
 
-| Key | Value |
+| Key | Presence |
 |---|---|
-| `severity` | `"Error"` / `"Warning"` / `"Info"` / `"Hint"` |
-| `code` | code string or `null` |
-| `message` | message string |
-| `source` | `SourceSpan` object or `null`: `file`, `start_byte`, `end_byte`, `line`, `col`, `line_content`, `level` |
-| `suggestions` | array of `{ kind, message, replacement, options }`; `kind` is `"DidYouMean"` / `"AvailableOptions"` / `"Note"`; `replacement` is string or `null` |
+| `code` | only when present (`"W301"`) |
+| `message` | always |
+| `severity` | `error` / `warning` / `info` / `hint` |
+| `source` | only when present: object with `fileIdentifier`, `level`, `lineContent`, `lineNo` |
+| `suggestions` | array of `{ kind: didYouMean/availableOptions/note, message, options[], replacement? }` |
 
 Human diagnostics render as `- ERROR [W301] message (file:line)` lines; the u64-max line sentinel renders as `(file:-1)`.
 
 ### `DiagnosticCounts`
 
 ```blood
-pub struct DiagnosticCounts {
-    pub errors: u64,
-    pub warnings: u64,
-    pub infos: u64,
-    pub hints: u64,
-    pub total: u64,
-    pub highest_severity: Option<str>,
-}
+pub struct DiagnosticCounts { pub errors: u64, pub warnings: u64, pub infos: u64, pub hints: u64 }
 ```
 
-JSON keys: `errors`, `warnings`, `infos`, `hints`, `total`, `highestSeverity` (lowercase severity name or `null` when there are no diagnostics).
+`to_json(c, include_highest)` emits `errors`, `hints`, `infos`, `total`, `warnings`, plus `highestSeverity` when `include_highest` is set. `ValidationResult` passes `include_highest` only when diagnostics are non-empty.
 
 ### `ValidationResult`
 
 ```blood
-pub struct ValidationResult {
-    pub valid: bool,
-    pub diagnostics: Vec<modelhike.Diagnostic>,
-    pub summary: DiagnosticCounts,
-}
+pub struct ValidationResult { pub valid: bool, pub diagnostics: Vec<modelhike.Diagnostic> }
 ```
 
-JSON keys: `valid`, `diagnostics`, `summary`. Human: `Valid: yes/no` plus counts and diagnostic lines.
+Wire keys: `diagnostics`, `summary` (the counts object), `valid`. Human: `Valid: yes/no` plus counts and diagnostic lines.
 
 ### Explain tree
 
-| Struct | Blood fields | JSON keys |
+| Struct | Blood fields | Wire keys |
 |---|---|---|
-| `ApiSummary` | `name`, `api_type` | `name`, `apiType` |
+| `ApiSummary` | `name`, `api_type` | `name`, `type` |
 | `PropertySummary` | `name`, `display_name`, `type_name`, `required` | `displayName`, `name`, `required` (`yes`/`no`), `typeName` |
 | `MethodSummary` | `name`, `display_name`, `parameters`, `return_type` | `displayName`, `name`, `parameters[]`, `returnType` |
 | `EntitySummary` | `name`, `display_name`, `kind`, `properties`, `methods`, `annotations`, `tags`, `apis` | `annotations[]`, `apis[]`, `displayName`, `kind`, `methods[]`, `name`, `properties[]`, `tags[]` |
@@ -247,7 +236,7 @@ JSON keys: `valid`, `diagnostics`, `summary`. Human: `Valid: yes/no` plus counts
 pub struct ExplanationResult { pub containers: Vec<ContainerSummary>, pub diagnostics: Vec<modelhike.Diagnostic>, pub summary: ModelSummary }
 ```
 
-JSON keys: `containers`, `diagnostics`, `summary`. Human format prints the six counts then a `[Container] ...` / `[Module] ...` / `- Object (kind)` tree.
+Wire keys: `containers`, `diagnostics`, `summary`. Human format prints the six counts then a `[Container] ...` / `[Module] ...` / `- Object (kind)` tree.
 
 ### `InspectionResult`
 
@@ -256,7 +245,7 @@ pub struct InspectionResult { pub entity: Option<EntitySummary>, pub references:
 pub struct ReferenceInfo { pub container_name: str, pub entity_name: str, pub module_name: str, pub property_name: str, pub reference_type: str }
 ```
 
-JSON keys: `entity` (`EntitySummary` object or `null` when not found), `references[]` with `containerName`/`entityName`/`moduleName`/`propertyName`/`referenceType`, `generatedArtifacts[]`, `diagnostics`.
+Wire keys: `diagnostics`, `entity` (omitted when not found), `generatedArtifacts[]`, `references[]` with `containerName`/`entityName`/`moduleName`/`propertyName`/`referenceType`.
 
 ### `DependencyResult`
 
@@ -266,7 +255,7 @@ pub struct DependentInfo { pub entity_name: str, pub location: str, pub referenc
 pub struct BreakingChange { pub current_value: str, pub entity_name: str, pub fix_hint: str, pub location: str }
 ```
 
-JSON keys: `entity`, `dependents[]` (`entityName`, `location`, `referenceKind`, `rawValue`), `breakingChanges[]` (`currentValue`, `entityName`, `fixHint`, `location`), `diagnostics`.
+Wire keys: `breakingChanges[]` (`currentValue`, `entityName`, `fixHint`, `location`), `dependents[]` (`entityName`, `location`, `rawValue`, `referenceKind`), `diagnostics`, `entity`.
 
 ### `TypeListResult`
 
@@ -275,7 +264,7 @@ pub struct TypeListResult { pub types: Vec<TypeListItem>, pub diagnostics: Vec<m
 pub struct TypeListItem { pub name: str, pub kind: str, pub module: str, pub container: str }
 ```
 
-JSON keys: `types[]` (`container`, `kind`, `module`, `name`), `diagnostics`, `containers[]` (full explain tree).
+Wire keys: `diagnostics`, `types[]` (`container`, `kind`, `module`, `name`). Note `containers` is carried for human grouping but not serialized into the JSON wire object.
 
 ### `FixResult`
 
@@ -284,7 +273,7 @@ pub struct FixResult { pub fixed: bool, pub model: Option<str>, pub applied: Vec
 pub struct FixAction { pub action: str, pub code: str, pub line: u64, pub message: str }
 ```
 
-JSON keys: `fixed`, `model` (corrected model string or `null`), `applied[]` (`action`, `code`, `line`, `message`), `remaining`, `diagnostics`.
+Wire keys: `applied[]` (`action`, `code`, `line`, `message`), `diagnostics`, `fixed`, `model` (**omitted entirely** when `.None`), `remaining`.
 
 ### `PreflightResult`
 
@@ -293,7 +282,7 @@ pub struct PreflightResult { pub ready: bool, pub checks: Vec<PreflightCheck>, p
 pub struct PreflightCheck { pub name: str, pub status: str, pub detail: str, pub fix_hint: str }
 ```
 
-JSON keys: `ready`, `checks[]` (`detail`, `fixHint`, `name`, `status` — `pass`/`warn`/`fail`), `recommendation`, `diagnostics`. Human output uses `✓` / `⚠` / `✗` markers per status.
+Wire keys: `checks[]` (`detail`, `fixHint`, `name`, `status` — `pass`/`warn`/`fail`), `diagnostics`, `ready`, `recommendation`. Human output uses `✓` / `⚠` / `✗` markers per status.
 
 ### `BlueprintListResult`
 
@@ -302,7 +291,7 @@ pub struct BlueprintListResult { pub blueprints: Vec<BlueprintInfo>, pub diagnos
 pub struct BlueprintInfo { pub name: str }
 ```
 
-JSON keys: `blueprints[]` (objects with `name`), `diagnostics`.
+Wire keys: `blueprints[]` (objects with `name`), `diagnostics`.
 
 ### `DslMarkdownSchemaResult`
 
@@ -310,7 +299,7 @@ JSON keys: `blueprints[]` (objects with `name`), `diagnostics`.
 pub struct DslMarkdownSchemaResult { pub model_hike_dsl: str, pub code_logic_dsl: str, pub template_soup_dsl: str }
 ```
 
-JSON keys: `modelHikeDsl`, `codeLogicDsl`, `templateSoupDsl` — the full markdown text of the three canonical specifications. Human format concatenates them with banner headings.
+Wire keys: `modelHikeDSL`, `codeLogicDSL`, `templateSoupDSL` — the full markdown text of the three canonical specifications. Human format concatenates them with banner headings.
 
 ### `GenerationResult`
 
@@ -319,6 +308,6 @@ pub struct GenerationResult { pub files: Vec<GeneratedFile>, pub tree: str, pub 
 pub struct GeneratedFile { pub path: str, pub content: str, pub template_name: Option<str>, pub object_name: Option<str> }
 ```
 
-JSON keys: `files[]`, `tree`, `diagnostics`, `persisted`, `outputDirectory` (resolved path string or `null`). Per file: `path`, `content` (binary artifacts are base64-encoded), `templateName` (string or `null`), `objectName` (string or `null`). Files sort by path through `ArtifactPlan.sorted_artifacts`, and `tree` is the artifact plan's ASCII tree.
+Wire keys: `diagnostics`, `files[]`, `outputDirectory` (only when persisted with a resolved path), `persisted`, `summary` (`{ fileCount }`), `tree`. Per file: `content` (binary artifacts are base64-encoded), `objectName`/`templateName` only when present (currently never populated — artifacts do not carry provenance), `path`. Files sort by path through `ArtifactPlan.sorted_artifacts`, and `tree` is the artifact plan's ASCII tree.
 
 Human format: `Preview files: N` / `Generated files: N`, `Persisted: yes/no`, optional output directory, the tree, then diagnostics.

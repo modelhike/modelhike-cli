@@ -45,7 +45,7 @@ Set `MODELHIKE_SRC_DIR` when the `modelhike` source package is not at `../modelh
 | `src/wasm_playground/` | loopback HTTP codec, pure router, iterative server, browser launcher, and embedded playground assets |
 | `devtester/` | end-to-end smoke flow over `ModelHikeEngine` plus the standalone entrypoint |
 | `tools/embed_wasm_web.blood` | deterministic generator for playground embedded assets and generated tests |
-| `examples/` | runnable example models used by the README and smoke checks |
+| `examples/` | runnable HelpDesk and Shop models, plus the HelpDesk inline blueprint |
 | `docs/` | CLI reference, engine API reference, Blood integration guide, and playground/devtester internals |
 | `.repo/REPO.md` | package file tree and module responsibilities |
 
