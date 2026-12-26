@@ -44,6 +44,8 @@ bin/modelhike generate --input examples/helpdesk --container HelpDesk --output o
 bin/modelhike wasm-playground --no-open
 ```
 
+Open **Spec & Code → Generated files** in the playground to browse the React, NestJS, or Spring Boot output and fetch individual files on demand.
+
 The HelpDesk model has no diagnostics to repair, so `fix` prints `Fixed: no` and exits `1`. Run the commands individually to see each result. The `HelpDesk #blueprint(web-react-app)` tag selects the React blueprint for preflight and generation. The [Shop example](examples/shop/shop.modelhike) is also available.
 
 ## Subcommands

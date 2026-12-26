@@ -25,7 +25,7 @@ WasmPlaygroundRouter.route            (router.blood — pure request → respons
         └── wasm bytes                (wasm_assets_embedded.blood — GENERATED, or overridden)
 ```
 
-The browser page (`index.html`) drives a Web Worker (`worker.js`) that instantiates the WASM module once and answers versioned requests; the compute core is the `modelhike` package's offline playground bridge documented in the [modelhike WASM guide](https://github.com/modelhike/modelhike/blob/main/docs/wasm-playground.md). No network, no filesystem, no telemetry leaves the loopback server.
+The browser page (`index.html`) drives a Web Worker (`worker.js`) that instantiates the WASM module once and answers versioned requests; the compute core is `modelhike-blueprints`' offline playground bridge (`modelhike-blueprints/src/wasm/playground.blood`), wrapped by `modelhike-blueprints/src/wasm/blueprints_playground.blood` and documented in the [modelhike-blueprints WASM guide](https://github.com/modelhike/modelhike-blueprints/blob/main/docs/wasm-playground.md). No network, no filesystem, no telemetry leaves the loopback server.
 
 ### HTTP codec (`http.blood`)
 
@@ -88,7 +88,7 @@ pub fn BrowserLauncher.open(url: str) -> bool needs { std.sys.Process }
 
 ### The Web Worker protocol
 
-`worker.js` (authored in the `modelhike` package's `src/wasm/web/` directory and embedded here) implements the versioned browser protocol: `PROTOCOL_VERSION = 1`, `MAX_INPUT_BYTES` = 256 KiB, `MAX_OUTPUT_BYTES` = 4 MiB, `DEFAULT_BUDGET_MS` = 2000 ms (per-request budgets capped at 10000 ms). Worker methods: `init`, `parse`, `inspect` (aliased to `parse`), `explain`, `verify`, `preview`, `step`, `replay` (aliased to `step`), `cancel`. Responses carry `requestId` and one of `ok` / `error` / `timeout` / `cancelled` statuses; superseded responses are dropped when a newer request arrives, and the module also exports a CommonJS harness for Node smoke testing. The full wire-level detail lives in the [modelhike WASM guide](https://github.com/modelhike/modelhike/blob/main/docs/wasm-playground.md).
+`worker.js` (authored in the `modelhike-blueprints` package's `src/wasm/web/` directory and embedded here) implements the versioned browser protocol: `PROTOCOL_VERSION = 1`, `MAX_INPUT_BYTES` = 256 KiB, `MAX_OUTPUT_BYTES` = 4 MiB, `DEFAULT_BUDGET_MS` = 2000 ms (per-request budgets capped at 10000 ms). Worker methods: `init`, `parse`, `inspect` (aliased to `parse`), `explain`, `verify`, `step`, `replay` (aliased to `step`), `blueprint`, `blueprint-file`, `cancel`. Responses carry `requestId` and one of `ok` / `error` / `timeout` / `cancelled` statuses; superseded responses are dropped when a newer request arrives, and the module also exports a CommonJS harness for Node smoke testing. `blueprint` returns generated file metadata and the tree; `blueprint-file` fetches one file’s content on demand. The full wire-level detail lives in the [modelhike-blueprints WASM guide](https://github.com/modelhike/modelhike-blueprints/blob/main/docs/wasm-playground.md).
 
 ### Asset embedding and overrides
 
@@ -100,7 +100,7 @@ pub fn BrowserLauncher.open(url: str) -> bool needs { std.sys.Process }
 
 Blood string escaping in the generator doubles literal `$` characters (`$$`) so template interpolation syntax survives embedding.
 
-**Build workflow:** build the playground binary from the `modelhike` package (`blood build modelhike.wasm_main --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm`), set `MODELHIKE_PLAYGROUND_WASM` to that artifact path, run `blood run modelhike_cli.embedding.main` from this package directory, then rebuild the CLI. The tool reads `../modelhike` by default; set `MODELHIKE_SRC_DIR` when the source package is somewhere else. The tool exits with an error when `MODELHIKE_PLAYGROUND_WASM` is missing or does not point at a readable artifact.
+**Build workflow:** build the full playground binary from the `modelhike-blueprints` package (`blood build modelhike_blueprints.blueprints_playground --target wasm32-unknown-unknown --emit cdylib -o modelhike_playground.wasm`), set `MODELHIKE_PLAYGROUND_WASM` to that artifact path, run `blood run modelhike_cli.embedding.main` from this package directory, then rebuild the CLI. The tool reads web assets from `../modelhike-blueprints` by default and verification fixtures from `../modelhike`; set `MODELHIKE_BLUEPRINTS_SRC_DIR` or `MODELHIKE_SRC_DIR` when those source packages are elsewhere. The tool exits with an error when `MODELHIKE_PLAYGROUND_WASM` is missing or does not point at a readable artifact.
 
 **Runtime override precedence** for the binary actually served:
 

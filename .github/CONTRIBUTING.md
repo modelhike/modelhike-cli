@@ -28,14 +28,14 @@ blood lint modelhike_cli
 BLOOD_NO_VERDICT_CACHE=1 blood test
 ```
 
-After rebuilding the playground WASM artifact or editing web assets, regenerate embedded playground assets:
+After rebuilding the full playground WASM artifact from `modelhike-blueprints` or editing web assets, regenerate embedded playground assets:
 
 ```sh
 MODELHIKE_PLAYGROUND_WASM=<path-to-modelhike_playground.wasm> \
   blood run modelhike_cli.embedding.main
 ```
 
-Set `MODELHIKE_SRC_DIR` when the `modelhike` source package is not at `../modelhike`.
+Set `MODELHIKE_BLUEPRINTS_SRC_DIR` when the `modelhike-blueprints` source package is not at `../modelhike-blueprints`, or `MODELHIKE_SRC_DIR` when the `modelhike` fixture package is not at `../modelhike`.
 
 ## Generated files
 
