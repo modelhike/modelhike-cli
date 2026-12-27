@@ -26,8 +26,6 @@ mkdir -p bin
 blood build modelhike_cli.main -o bin/modelhike
 ```
 
-When this checkout is a member of the ModelHike monorepo workspace, run workspace commands through `just workspace` from the monorepo root (for example `just workspace --in modelhike-cli test .`) so sibling dependencies resolve locally during development. For workflows that must execute with this package as the working directory, use `just workspace --in modelhike-cli ...` from the monorepo root.
-
 Package-directory regeneration workflow:
 
 ```sh
