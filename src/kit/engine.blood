@@ -561,10 +561,11 @@ pub fn ModelHikeEngine.what_depends_on(e: ModelHikeEngine, move input: ModelInpu
     let ms = engine_load_space(move input)?
     let pipeline_failed = engine_pipeline_failed(ms)
     let parse_errors = engine_parse_error_diagnostics(ms)
+    let has_parse_errors = !parse_errors.is_empty()
     let diagnostics = if pipeline_failed { [engine_pipeline_failed_diagnostic()].to_vec() }
-        else if !parse_errors.is_empty() { parse_errors }
+        else if has_parse_errors { parse_errors }
         else { ms.diagnostics.clone() }
-    let explanation = if pipeline_failed || !parse_errors.is_empty() {
+    let explanation = if pipeline_failed || has_parse_errors {
         engine_empty_explanation(diagnostics.clone())
     } else {
         engine_explain_space(ms, ms.diagnostics.clone())

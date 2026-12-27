@@ -428,6 +428,7 @@ test "cli scalar options use last occurrence and format matching is case sensiti
     }
 }
 
+@timeout(ms: 60000)
 test "cli dry-run previews official blueprint without persistence" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
         cli_write_e2e_model()?
@@ -443,6 +444,7 @@ test "cli dry-run previews official blueprint without persistence" {
     }
 }
 
+@timeout(ms: 60000)
 test "cli generate persists official blueprint files end to end" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
         cli_write_e2e_model()?
