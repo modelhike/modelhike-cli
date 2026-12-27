@@ -102,7 +102,7 @@ priv fn engine_map_object(
     display_name: str,
     kind: str,
     properties: [modelhike.Property],
-    methods: [modelhike.MethodObject],
+    methods: [modelhike.Method],
     apis: [modelhike.Api],
     attached_sections: [modelhike.AttachedSection],
     annotations: [modelhike.Annotation],
@@ -162,13 +162,13 @@ priv fn engine_map_object(
     }
 }
 
-priv fn engine_map_entity(entity: modelhike.DomainObject) -> EntitySummary {
+priv fn engine_map_entity(entity: modelhike.Entity) -> EntitySummary {
     engine_map_object(entity.name, entity.givenname, entity.artifact_kind.as_str(), entity.properties, entity.methods, entity.apis, entity.attached_sections, entity.annotations, entity.tags)
 }
 
 /// Maps a DTO into the entity summary shape, treating it as a data
 /// transfer object rather than a domain entity.
-priv fn engine_map_dto(dto: modelhike.DtoObject) -> EntitySummary {
+priv fn engine_map_dto(dto: modelhike.Dto) -> EntitySummary {
     engine_map_object(dto.name, dto.givenname, dto.artifact_kind.as_str(), dto.properties, dto.methods, dto.apis, dto.attached_sections, dto.annotations, dto.tags)
 }
 
@@ -189,7 +189,7 @@ priv fn engine_map_module(ms: modelhike.ModelSpace, module_id: modelhike.ModuleI
     }
 }
 
-priv fn engine_module_for_container(ms: modelhike.ModelSpace, container: modelhike.C4Container) -> Vec<modelhike.ModuleId> {
+priv fn engine_module_for_container(ms: modelhike.ModelSpace, container: modelhike.Container) -> Vec<modelhike.ModuleId> {
     let out = Vec.new<modelhike.ModuleId>()
     for member in container.module_members {
         let wanted = engine_normalize_name(member.name)
@@ -438,7 +438,7 @@ priv fn dep_type_matches(type_info: modelhike.TypeInfo, query_lower: str) -> boo
     std.text.lower(type_info.object_string()) == query_lower
 }
 
-priv fn dep_collect_live_object(entity_name: str, props: [modelhike.Property], methods: [modelhike.MethodObject], wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
+priv fn dep_collect_live_object(entity_name: str, props: [modelhike.Property], methods: [modelhike.Method], wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
     for prop in props {
         for constraint in prop.applied_constraints {
             if engine_normalize_name(constraint) == wanted {
@@ -458,7 +458,7 @@ priv fn dep_collect_live_object(entity_name: str, props: [modelhike.Property], m
     }
 }
 
-priv fn dep_collect_live_module(ms: modelhike.ModelSpace, module: modelhike.C4Component, wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
+priv fn dep_collect_live_module(ms: modelhike.ModelSpace, module: modelhike.Module, wanted: str, query_lower: str, mut out: Vec<DependentInfo>) {
     for id in module.entity_ids {
         let entity = ms.entities[id.index()]
         dep_collect_live_object(entity.givenname, entity.properties, entity.methods, wanted, query_lower, mut out)
