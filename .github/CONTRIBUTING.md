@@ -39,7 +39,7 @@ Set `MODELHIKE_BLUEPRINTS_SRC_DIR` when the `modelhike-blueprints` source packag
 
 ## Generated files
 
-Some repositories commit generated embedding files because Blood has no compile-time filesystem access. Never hand-edit files marked `GENERATED`; update their source inputs and run the documented regeneration command.
+Some repositories commit generated embedding files because Blood has no compile-time filesystem access. Never hand-edit files marked `GENERATED`; update their source inputs and run the documented regeneration command. The CLI version embedding in `src/cli/package_version.blood` is generated from `package.blood` with `blood run modelhike_cli.versioning.main`.
 
 ## Pull requests
 

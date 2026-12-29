@@ -148,6 +148,10 @@ pub enum CliCommand {
     },
 }
 
+pub fn cli_parse(args: Vec<str>) -> CliCommand fails { cli.Usage } {
+    cli.parse_versioned<CliCommand>("modelhike", MODELHIKE_CLI_VERSION, args)?
+}
+
 pub fn cli_usage_report(move u: cli.Usage) -> u8 needs { std.sys.Stdio } {
     let code = cli.report(u)
     if code == 0 { ToolExitCode.Success.as_u8() } else { ToolExitCode.UsageError.as_u8() }
@@ -155,7 +159,7 @@ pub fn cli_usage_report(move u: cli.Usage) -> u8 needs { std.sys.Stdio } {
 
 pub fn cli_help_shim(args: [str]) -> Option<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() == 0 || args[0] != "help" { return .None }
-    let spec = cli.describe<CliCommand>("modelhike")
+    let spec = cli.with_version(cli.describe<CliCommand>("modelhike"), MODELHIKE_CLI_VERSION)
     let cmd = if args.len() > 1 {
         spec.find_child(cli.ROOT_CMD, args[1]) ?? cli.ROOT_CMD
     } else {

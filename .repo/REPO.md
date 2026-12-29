@@ -18,6 +18,7 @@ modelhike-cli/
 │   ├── cli/
 │   │   ├── args.blood           # std.cli command schema, OutputFormat, help/usage reporting
 │   │   ├── main.blood           # subcommand dispatch, output selection, error envelopes
+│   │   ├── package_version.blood # GENERATED — package version constant from package.blood
 │   │   ├── exit_codes.blood     # ToolExitCode enum
 │   │   └── cli_tests.blood
 │   ├── kit/
@@ -40,5 +41,6 @@ modelhike-cli/
 ├── examples/
 │   └── shop/                # runnable model used by the README quick start
 └── tools/
+    ├── embed_version.blood  # regenerates the embedded package version
     └── embed_wasm_web.blood # regenerates the embedded assets and tests
 ```

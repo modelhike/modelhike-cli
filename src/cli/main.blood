@@ -285,7 +285,7 @@ priv fn cli_run_wasm_playground(port_value: str, wasm: Option<str>, input: Optio
 
 pub fn cli_dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if cli_help_shim(args)? is .Some(code) { return code }
-    let command = try { cli.parse<CliCommand>(args)? } catch {
+    let command = try { cli_parse(args)? } catch {
         u => return cli_usage_report(u),
     }
     try {
@@ -324,7 +324,7 @@ priv fn cli_dispatch_command(command: CliCommand) -> u8 needs { std.sys.Env, std
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
     let args = std.os.args()
     if args.len() > 0 && args[0] == "wasm-playground" {
-        let command = try { cli.parse<CliCommand>(args.clone())? } catch {
+        let command = try { cli_parse(args)? } catch {
             u => return cli_usage_report(u),
         }
         match command {

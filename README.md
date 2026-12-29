@@ -17,8 +17,12 @@ ModelHike is not a code generator that uses AI. It is an **intent compiler** and
 Build the executable from this package directory:
 
 ```sh
+blood run modelhike_cli.versioning.main
 blood build modelhike_cli.main -o bin/modelhike
+bin/modelhike --version
 ```
+
+`modelhike_cli.versioning.main` refreshes `src/cli/package_version.blood` from the `version:` field in `package.blood`; repository build and release commands run it automatically.
 
 Then run these commands from the package root using the bundled [HelpDesk model](examples/helpdesk/helpdesk.modelhike):
 
