@@ -577,3 +577,105 @@ test "cli inline-generate reports malformed blueprints and unsupported persist f
         assert std.sys.Stdio.Capture.stderr_text()?.contains("unexpected argument '--persist'")
     }
 }
+
+test "cli blueprints flag overrides environment without merging" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/explicit/custom-a")?
+        std.sys.write_text("/explicit/custom-a/main.ss", "render-file \"out\" as \"out.txt\"\n")?
+        std.sys.write_text("/explicit/custom-a/out.teso", "{{ @container.name }}\n")?
+        std.sys.Fs.make_dir_all("/env/custom-b")?
+        std.sys.write_text("/env/custom-b/main.ss", "render-file \"out\" as \"out.txt\"\n")?
+        std.sys.write_text("/env/custom-b/out.teso", "{{ @container.name }}\n")?
+        std.sys.Env.Test.set("MODELHIKE_BLUEPRINTS", "/env")
+        let rc = cli_dispatch(["list-blueprints", "--blueprints", "/explicit", "--format", "json"].to_vec())?
+        assert rc == 0
+        let parsed = std.json.decode<BlueprintListResult>(std.sys.Stdio.Capture.stdout_text()?)?
+        let names = [bp.name.clone() for bp in parsed.blueprints]
+        assert names.contains("custom-a")
+        assert !names.contains("custom-b")
+        assert names.contains("web-react-app")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/env/custom-b")?
+        std.sys.write_text("/env/custom-b/main.ss", "render-file \"out\" as \"out.txt\"\n")?
+        std.sys.write_text("/env/custom-b/out.teso", "{{ @container.name }}\n")?
+        std.sys.Env.Test.set("MODELHIKE_BLUEPRINTS", "/env")
+        let rc = cli_dispatch(["list-blueprints", "--format", "json"].to_vec())?
+        assert rc == 0
+        let parsed = std.json.decode<BlueprintListResult>(std.sys.Stdio.Capture.stdout_text()?)?
+        let names = [bp.name.clone() for bp in parsed.blueprints]
+        assert names.contains("custom-b")
+    }
+}
+
+@timeout(ms: 60000)
+test "cli local blueprint shadows official blueprint during dry-run and generate" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        std.sys.Fs.make_dir_all("/overlay/api-nestjs-monorepo")?
+        std.sys.write_text("/overlay/api-nestjs-monorepo/main.ss", "render-file \"shadow.teso\" as \"shadow.txt\"\n")?
+        std.sys.write_text("/overlay/api-nestjs-monorepo/shadow.teso", "shadowed {{ @container.name }}\n")?
+        let rc = cli_dispatch(["dry-run", "--input", "/model/app.modelhike", "--container", "APIs", "--blueprints", "/overlay", "--format", "json"].to_vec())?
+        assert rc == 0
+        let parsed = std.json.decode<GenerationResult>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert parsed.files.len() == 1
+        assert parsed.files[0].path == "APIs/shadow.txt"
+        assert parsed.files[0].content == "shadowed APIs\n"
+        assert !parsed.persisted
+        let gen_rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--container", "APIs", "--blueprints", "/overlay", "--output", "/out", "--format", "json"].to_vec())?
+        assert gen_rc == 0
+        assert std.sys.Fs.exists("/out/APIs/shadow.txt")?
+        assert !std.sys.Fs.exists("/out/APIs/package.json")?
+        assert std.sys.Fs.read_text("/out/APIs/shadow.txt")? == "shadowed APIs\n"
+    }
+}
+
+test "cli validate dry-run and generate output is byte-identical across repeated runs" {
+    let validate_a = ""
+    let validate_b = ""
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["validate", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        validate_a = std.sys.Stdio.Capture.stdout_text()?
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["validate", "--input", "/model/app.modelhike", "--format", "json"].to_vec())?
+        assert rc == 0
+        validate_b = std.sys.Stdio.Capture.stdout_text()?
+    }
+    assert validate_a == validate_b
+
+    let dry_a = ""
+    let dry_b = ""
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["dry-run", "--input", "/model/app.modelhike", "--container", "APIs", "--format", "json"].to_vec())?
+        assert rc == 0
+        dry_a = std.sys.Stdio.Capture.stdout_text()?
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["dry-run", "--input", "/model/app.modelhike", "--container", "APIs", "--format", "json"].to_vec())?
+        assert rc == 0
+        dry_b = std.sys.Stdio.Capture.stdout_text()?
+    }
+    assert dry_a == dry_b
+
+    let gen_a = ""
+    let gen_b = ""
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--container", "APIs", "--output", "/out", "--format", "json"].to_vec())?
+        assert rc == 0
+        gen_a = std.sys.Stdio.Capture.stdout_text()?
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        cli_write_e2e_model()?
+        let rc = cli_dispatch(["generate", "--input", "/model/app.modelhike", "--container", "APIs", "--output", "/out", "--format", "json"].to_vec())?
+        assert rc == 0
+        gen_b = std.sys.Stdio.Capture.stdout_text()?
+    }
+    assert gen_a == gen_b
+}
